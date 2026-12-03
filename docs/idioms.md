@@ -345,3 +345,71 @@ func (s *Store) create(c *core.Context) core.Response {
 
 Mount the store in `app.Config{ Uploads: store }` so keys under the store's
 prefix are served without extra wiring.
+
+## Images (`0021`, gap row 11)
+
+The framework ships no transform pipeline (no resize, no format conversion, no
+responsive `srcset` generation). What it ships is the seam and the hygiene
+idiom; optimization beyond that is either a CDN/image service (recommended at
+scale) or an app-level library behind the `upload.Store` seam.
+
+### Capture dimensions at upload (`upload.ImageDimensions`)
+
+A model stores the storage key (string). To render a CLS-safe `<img>` without
+guessing, also store the dimensions, captured when the file is saved:
+
+```go
+key, err := s.uploads.SaveFile(ctx, f.PhotoFile)
+if err != nil { ... }
+w, h, _, err := upload.ImageDimensionsFile(f.PhotoFile)
+if err != nil {
+    // not an image, or undecodable: skip dimensions (or reject)
+}
+f.Value.Photo = key
+f.Value.PhotoWidth = w
+f.Value.PhotoHeight = h
+```
+
+`upload.ImageDimensions(r)` (and `ImageDimensionsFile`) read only the header
+via `image.DecodeConfig` — cheap and they do not load pixel data. They support
+JPEG, PNG, and GIF (stdlib). WebP/AVIF are not decoded; use a different
+backend for those. The dimensions come from the file's own header and can be
+lied about (a decompression-bomb header), so validate them against a sane
+maximum (e.g. 8192x8192) before any full decode.
+
+### Render the img tag (hygiene idiom)
+
+Always emit the attributes that cost nothing and matter most:
+
+```html
+<img src="{{.PhotoURL}}" alt="{{.PhotoAlt}}"
+     width="{{.PhotoWidth}}" height="{{.PhotoHeight}}"
+     loading="lazy" decoding="async">
+```
+
+- `width`/`height` reserve space and prevent CLS (Core Web Vital); use the
+  captured dimensions, or the intrinsic size for static assets.
+- `loading="lazy"` defers off-screen images; `decoding="async"` keeps image
+  decode off the main thread.
+- For the LCP (largest) image on a page, set `fetchpriority="high"` and
+  `loading="eager"` instead.
+- For multi-format delivery, wrap in `<picture>` with `<source type="image/webp">`
+  (or avif) pointing at a CDN transform URL or a self-hosted variant key.
+- For responsive sizes, emit `srcset`/`sizes` pointing at transform URLs
+  (CDN params or self-hosted variant keys). The framework does not generate
+  these; the app or its image service does.
+
+### Static assets
+
+`/static/` is served by `http.FileServer`/`http.FileServerFS` and already
+handles `Last-Modified`, `If-Modified-Since`, and range requests. For hashed
+filenames, add an immutable cache header via middleware if you want aggressive
+caching; the framework does not set `Cache-Control` on static assets by default
+(uploads do get `public, max-age=31536000, immutable`).
+
+### Scale
+
+At scale, store originals via a custom `upload.Store` (S3/GCS) and delegate
+transforms to a CDN image service or a dedicated image worker. The framework's
+contribution is the upload seam, form binding, auth, and the hygiene idiom —
+not the codec or the transform cache.

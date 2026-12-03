@@ -113,7 +113,7 @@ decision (needs ADR + sign-off), and where it sequences.
 |---|------|----------|-------------------|-----------------|
 | P1 | Scaffolding & code generation | `cozy generate scaffold <Name> <cols>` and `cozy generate model <Name> <cols>` emit model struct + column tokens + migration SQL + handler stubs + views. | **Partial; not reachable; output does not compile.** `cmd/cozy/generate.go` implements both subcommands, but `main.go` does not dispatch `generate`, so the code is dead. Exercising it directly found: the model file declares `package handlers` inside `models/`, its token block is a comment-only empty struct (a type used as an expression), scaffold stubs duplicate the model type, and `handlers/` is written without `MkdirAll`. `main.go` dispatch was deliberately left out of `v0.0.13` rather than ship a generator that emits broken code; fix as its own change. | Reopens gap row 15 (skip -> generator) and row 16 (generators sequenced after v0.1). **Soft**; needs ADR + sign-off. |
 | P2 | Routing | Resourceful routing: `r.Resource("people", PeopleController{})` conventionally maps index/show/new/create/edit/destroy with named routes + reverse URLs, plus nested resources. | **Not built.** `router.Router` supports named routes + groups + middleware; resource conventions are hand-written per app (`gap` 2 = Fill small). | Additive to `0005`; does not reopen firm decisions. **Soft**. |
-| P3 | Dev-only auto-schema | Opt-in `app.Config.AutoMigrate` (dev only) applies model-derived DDL on boot so `cozy dev` / tests don't need manual `SchemaSQL()` exec. | **Not built; deviates from `0016`.** `0016` is firm: "DDL at boot is not; app tables arrive only through `cozy migrate`." | **Reopens `0016`.** Needs ADR + human sign-off; scoped to `Dev: true` only, never production. |
+| P3 | Dev-only auto-schema | Opt-in `app.Config.AutoMigrate` (dev only) applies model-derived DDL on boot so `cozy dev` / tests don't need manual `SchemaSQL()` exec. | **Built** (`0023`). `app.Config.AutoMigrate` applies `SchemaSQL()` at boot only when `Dev: true`; `app.New` errors if `AutoMigrate && !Dev`, keeping production migration-only per `0016`. | Narrowed `0016` for dev only via ADR `0023` (firm, signed off). |
 | P4 | Relation loading defaults | Default eager loading for declared `belongs-to` relations on `All`/`One` (opt-out via `.Without(...)`), so listing pages don't need `.With(...)` per parent. | **Not built.** `data` requires explicit `.With(data.R[M]("Field"))`; relations load only when asked (`gap` 8). | Additive to `0016`; no decision reopen. **Soft**. |
 | P5 | Seeds / fixtures | `cozy seed` command + conventional `seeds/` directory run after migrations so a fresh app isn't empty on first launch. | **Not built.** `store.Seed(ctx)` exists as a hand-rolled per-app method on the example; no framework seed subsystem. | New subsystem; additive. **Soft**. |
 | P6 | First-class flash + form field partials | Built-in `flash` package (decided `0020`) + form field partials (`{{field "name" .Form}}`) rendering label/input/value/errors together. | **Partial.** `flash` package exists (`flash/flash.go`, `0020` firm implemented) but is not wired into `app.Config` by default; form field partials do not exist. | `0020` already firm; form partials are new UI-layer ergonomics. **Soft**. |
@@ -142,12 +142,12 @@ behavior.
 3. **P2 Resourceful routing** — add `r.Resource(...)` convention to `router`,
    sugar over existing named routes + groups.
 
-#### Phase 2 — Dev ergonomics (one firm-decision reopen)
+#### Phase 2 — Dev ergonomics (one firm-decision reopen, resolved)
 Goal: remove the manual schema boilerplate that `cozy dev` and tests require.
 
-4. **P3 Opt-in auto-schema** — `app.Config.AutoMigrate` (dev only). **(ADR)** —
-   reopens `0016` ("DDL at boot is not"). Scoped strictly to `Dev: true`;
-   production remains migration-only. Human sign-off required.
+4. **P3 Opt-in auto-schema — done (`0023`).** `app.Config.AutoMigrate` is built
+   and gated on `Dev: true`; `app.New` rejects it in production. ADR signed
+   off; production remains migration-only.
 5. **P4 Relation loading defaults** — default eager `belongs-to` on `All`/`One`
    with `.Without(...)` opt-out. Additive to `0016`.
 
