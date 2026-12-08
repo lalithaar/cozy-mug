@@ -10,25 +10,29 @@ an error page, a request log. **cozy-mug decides that 90% for you** — the
 batteries-included feel of Rails or Django, without their weight.
 
 ```go
-r.Get("/users/{id}", func(c *core.Context) core.Response {
-	u, err := loadUser(c)          // a loader: plain Go, returns (value, error)
-	if err != nil {
-		return c.Error(err)        // 404, 500, ... rendered for you
+// /routes/notes/[id].go
+package routes
+
+type NoteView struct {
+	Note Note
+}
+
+func Get(id int64) NoteView {
+	return NoteView{
+		Note: db.Notes.FindOrFail(id), // 404 on missing/invalid id
 	}
-	return c.Render(http.StatusOK, "users/show", &UserView{User: u})
-}).As("user")                      // named route -> reverse URLs in templates
+}
 ```
 
 ```go
+// CreatedAt, UpdatedAt, and Version (optimistic locking) are auto-handled;
+// configure custom timezone via db.Timezone or disable with db.AutoMeta = false.
 type Post struct {
 	data.Model `db:"posts"`
-	ID        int64     `db:"id auto"`
-	Title     string    `db:"title"`
-	AuthorID  int64     `db:"author_id index"`
-	Author    *User     `db:"ref:author_id"`
-	CreatedAt time.Time `db:"created_at"`
-	UpdatedAt time.Time `db:"updated_at"`
-	Version   int64     `db:"version"`
+	ID         int64  `db:"id auto"`
+	Title      string `db:"title"`
+	AuthorID   int64  `db:"author_id index"`
+	Author     *User  `db:"ref:author_id"`
 }
 ```
 
