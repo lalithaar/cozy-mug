@@ -143,3 +143,15 @@ func TestProcessorValuesReachCSRFErrorPage(t *testing.T) {
 		t.Fatalf("CSRF error page = %q, want %q", got, "who=ada")
 	}
 }
+
+func TestDefaultFuncs(t *testing.T) {
+	if fn := app.DefaultFuncs()["upper"]; fn == nil {
+		t.Fatal("DefaultFuncs missing upper")
+	}
+}
+
+func TestCookieSession(t *testing.T) {
+	if app.CookieSession("secret-key") == nil {
+		t.Fatal("CookieSession returned nil")
+	}
+}

@@ -8,6 +8,7 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"html/template"
@@ -16,14 +17,17 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/lalithaar/cozy-mug/core"
 	"github.com/lalithaar/cozy-mug/data"
 	"github.com/lalithaar/cozy-mug/flash"
+	"github.com/lalithaar/cozy-mug/funcs"
 	"github.com/lalithaar/cozy-mug/router"
 	"github.com/lalithaar/cozy-mug/session"
+	"github.com/lalithaar/cozy-mug/settings"
 	"github.com/lalithaar/cozy-mug/ui"
 	"github.com/lalithaar/cozy-mug/upload"
 	"github.com/lalithaar/cozy-mug/views"
@@ -237,6 +241,140 @@ func (a *App) ListenAndServe(addr string) error {
 		return err
 	}
 	err := <-errCh
+	if err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}
+
+// RunConfig is the convenience boot config (ADR 0024 direction). It maps the
+// common case to settings + data.Open + session + app assembly. For full
+// control use Config + New/Must.
+type RunConfig struct {
+	Assets  fs.FS
+	DB      string // DSN/path; defaults to DATABASE_URL or app.db
+	Port    string // defaults to PORT or 8080
+	Dev     *bool  // defaults to DEV/APP_ENV
+	UI      bool
+	Funcs   template.FuncMap
+	Session *session.Store // nil => DB-backed session store
+	Models  []any
+	// OnDB, if set, receives the opened handle before routes register, so
+	// handlers can close over it (the store pattern). Seed runs after this.
+	OnDB    func(*data.DB)
+	Seed    func(context.Context, *data.DB) error
+	Timeout time.Duration
+	Routes  func(*router.Router)
+}
+
+// DefaultFuncs returns the default template function set.
+func DefaultFuncs() template.FuncMap { return funcs.Funcs() }
+
+// CookieSession builds a cookie-backed session store from a raw key string. The
+// key is hashed to 32 bytes with SHA-256, so any passphrase works; use a stable,
+// high-entropy secret from env/config in production.
+func CookieSession(key string) *session.Store {
+	sum := sha256.Sum256([]byte(key))
+	s, err := session.New(session.Options{Key: sum[:]})
+	if err != nil {
+		panic(err)
+	}
+	return s
+}
+
+// Run boots and serves an app using environment defaults where values are unset.
+// It owns the DB connection.
+func Run(cfg RunConfig) error {
+	env := settings.Load()
+	dsn := cfg.DB
+	if dsn == "" {
+		dsn = env.DatabaseURL
+	}
+	dev := env.Dev
+	if cfg.Dev != nil {
+		dev = *cfg.Dev
+	}
+	port := cfg.Port
+	if port == "" {
+		port = env.Port
+	}
+	port = strings.TrimPrefix(port, ":")
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+
+	ctx := context.Background()
+	db, err := data.Open(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	if cfg.OnDB != nil {
+		cfg.OnDB(db)
+	}
+
+	sess := cfg.Session
+	if sess == nil {
+		sess, err = session.NewStore(db, session.Options{})
+		if err != nil {
+			return err
+		}
+		if err := sess.EnsureSchema(ctx); err != nil {
+			return err
+		}
+	}
+
+	fn := cfg.Funcs
+	if fn == nil {
+		fn = DefaultFuncs()
+	}
+
+	a, err := New(Config{
+		Assets:      cfg.Assets,
+		DB:          db,
+		Routes:      cfg.Routes,
+		Dev:         dev,
+		UI:          cfg.UI,
+		Funcs:       fn,
+		Session:     sess,
+		Flash:       true,
+		Models:      cfg.Models,
+		AutoMigrate: dev,
+	})
+	if err != nil {
+		return err
+	}
+
+	if cfg.Seed != nil {
+		if err := cfg.Seed(ctx, db); err != nil {
+			return err
+		}
+	}
+
+	srv := a.Server(":" + port)
+	srv.ReadTimeout = timeout
+	srv.WriteTimeout = timeout + 30*time.Second
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	select {
+	case err := <-errCh:
+		if err != nil && err != http.ErrServerClosed {
+			return err
+		}
+		return nil
+	case <-sigCtx.Done():
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		return err
+	}
+	err = <-errCh
 	if err != nil && err != http.ErrServerClosed {
 		return err
 	}
