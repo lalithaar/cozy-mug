@@ -34,6 +34,14 @@ func main() {
 		if err := runDev(os.Args[2:]); err != nil {
 			fatal(err)
 		}
+	case "generate":
+		if err := runGenerate(os.Args[2:]); err != nil {
+			fatal(err)
+		}
+	case "routes":
+		if err := runRoutes(os.Args[2:]); err != nil {
+			fatal(err)
+		}
 	case "version", "--version", "-v":
 		if v := resolvedVersion(); v != "" {
 			fmt.Printf("cozy %s\n", strings.TrimPrefix(v, "v"))
@@ -47,12 +55,14 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: cozy <new|migrate|seed|console|dev|version> [args]")
+	fmt.Fprintln(os.Stderr, "usage: cozy <new|migrate|seed|console|dev|generate|routes|version> [args]")
 	fmt.Fprintln(os.Stderr, "  cozy new <name> [--dir DIR] [--template example|minimal|auth|polls] [--db sqlite|postgres] [--git]")
 	fmt.Fprintln(os.Stderr, "  cozy migrate [new <name> [source-dir]|up]  apply migrations (default: up)")
 	fmt.Fprintln(os.Stderr, "  cozy seed                                 apply idempotent seed SQL from seeds/")
 	fmt.Fprintln(os.Stderr, "  cozy console                              database + routes REPL")
 	fmt.Fprintln(os.Stderr, "  cozy dev [--dir DIR] [--port PORT]    build/restart/refresh dev loop")
+	fmt.Fprintln(os.Stderr, "  cozy generate <model|scaffold> <Name> <col:type ...>  generate model/migration stubs")
+	fmt.Fprintln(os.Stderr, "  cozy routes [DIR] [--gen] [--out FILE] scan routes/ and print the table, or generate registration glue")
 	fmt.Fprintln(os.Stderr, "  cozy version                           print the version")
 }
 

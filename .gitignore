@@ -18,3 +18,7 @@ site/.astro/
 # Scratch work (vault app demo + docs site) — not part of the framework
 tmp/
 
+
+# Generated dev glue (Go ignores _-prefixed dirs, so glue lives in gen/)
+_dev/
+gen/

@@ -1,0 +1,339 @@
+// Package routegen scans a convention-based routes/ tree and turns it into a
+// route table (ADR 0024). It is the front half of the file-route codegen: pure
+// source analysis with go/parser/go/ast, no runtime reflection.
+//
+// Convention (ADR 0024):
+//
+//	routes/index.go        -> /            (package routes)
+//	routes/notes/index.go   -> /notes       (package notes)
+//	routes/notes/[id].go    -> /notes/{id}  (package notes)
+//
+// A bracketed path segment ([id]) is a path parameter. Files export verb-named
+// functions (Get/Post/Put/Patch/Delete); a route file may declare several. The
+// first N params named like path params receive the URL values; remaining params
+// are inputs (e.g. a bound form). Route files are generator input: they may be
+// excluded from normal builds with the `cozygen` build tag.
+package routegen
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/printer"
+	"go/token"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+// Param is one handler argument: either a typed path param (Name matches a
+// {name} in the pattern) or an input such as a bound form.
+type Param struct {
+	Name string // "" when the Go parameter is unnamed
+	Type string // rendered Go type expression, e.g. "int64", "NoteForm"
+}
+
+// Handler is one exported verb function found in a route file.
+type Handler struct {
+	Func   string   // "Get", "Post", ...
+	Method string   // "GET", "POST", ...
+	Params []Param  // typed params, in declaration order
+	Return []string // rendered return types (0, 1, or 2 entries)
+	View   string   // template override from a `//cozy:view <name>` doc comment
+}
+
+// Route is one file's contribution to the route table.
+type Route struct {
+	Pattern    string   // "/", "/notes", "/notes/{id}"
+	File       string   // path relative to the scan root, slash-separated
+	Package    string   // Go package declared by the file
+	PathParams []Param  // params from the pattern, in order (types unknown here)
+	Handlers   []Handler
+}
+
+var verbs = map[string]string{
+	"Get":    "GET",
+	"Post":   "POST",
+	"Put":    "PUT",
+	"Patch":  "PATCH",
+	"Delete": "DELETE",
+}
+
+var methodRank = map[string]int{"GET": 0, "POST": 1, "PUT": 2, "PATCH": 3, "DELETE": 4}
+
+// Scan walks root and returns its route table, sorted by pattern then method.
+func Scan(root string) ([]Route, error) {
+	info, err := os.Stat(root)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("routegen: %s is not a directory", root)
+	}
+
+	var routes []Route
+
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if p != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "testdata") {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || strings.HasPrefix(name, "_") || strings.HasPrefix(name, ".") {
+			return nil
+		}
+
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		relDir := path.Dir(rel)
+		if relDir == "." {
+			relDir = ""
+		}
+
+		f, err := parser.ParseFile(token.NewFileSet(), p, nil, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			return fmt.Errorf("routegen: parse %s: %w", rel, err)
+		}
+		pkg := f.Name.Name
+		if want := packageForDir(relDir); want != "" && pkg != want {
+			return fmt.Errorf("routegen: %s: expected package %q for directory %q, got %q (one package per directory)", rel, want, relDir, pkg)
+		}
+
+		pattern, pathParams, err := patternFor(relDir, name)
+		if err != nil {
+			return fmt.Errorf("routegen: %s: %w", rel, err)
+		}
+
+		handlers, err := handlersIn(f)
+		if err != nil {
+			return fmt.Errorf("routegen: %s: %w", rel, err)
+		}
+		if len(handlers) == 0 {
+			return nil
+		}
+		for _, h := range handlers {
+			if err := checkParams(rel, h, pathParams); err != nil {
+				return err
+			}
+		}
+		routes = append(routes, Route{
+			Pattern:    pattern,
+			File:       rel,
+			Package:    pkg,
+			PathParams: pathParams,
+			Handlers:   handlers,
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	sort.Slice(routes, func(i, j int) bool {
+		if routes[i].Pattern != routes[j].Pattern {
+			return routes[i].Pattern < routes[j].Pattern
+		}
+		return routes[i].File < routes[j].File
+	})
+	return routes, nil
+}
+
+// packageForDir returns the expected package name for a route directory: the
+// root is "routes"; a subdirectory is named after its base segment.
+func packageForDir(relDir string) string {
+	if relDir == "" {
+		return "routes"
+	}
+	base := path.Base(relDir)
+	base = strings.Trim(base, "[]")
+	var b strings.Builder
+	for _, r := range base {
+		if r == '-' || r == '.' || r == ' ' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// patternFor maps a route file to a URL pattern plus its path params.
+func patternFor(relDir, fileName string) (string, []Param, error) {
+	var segs []string
+	var params []Param
+	if relDir != "" {
+		for _, s := range strings.Split(relDir, "/") {
+			if p, ok := bracketed(s); ok {
+				segs = append(segs, "{"+p+"}")
+				params = append(params, Param{Name: p})
+				continue
+			}
+			segs = append(segs, s)
+		}
+	}
+
+	switch {
+	case fileName == "index.go":
+		// collection: pattern is the directory itself
+	case strings.HasPrefix(fileName, "[") && strings.HasSuffix(fileName, "].go"):
+		name := strings.TrimSuffix(strings.TrimPrefix(fileName, "["), "].go")
+		if !isIdent(name) {
+			return "", nil, fmt.Errorf("invalid path parameter name %q in %q", name, fileName)
+		}
+		segs = append(segs, "{"+name+"}")
+		params = append(params, Param{Name: name})
+	default:
+		return "", nil, fmt.Errorf("unsupported route file %q (use index.go or [param].go)", fileName)
+	}
+
+	if len(segs) == 0 {
+		return "/", params, nil
+	}
+	return "/" + strings.Join(segs, "/"), params, nil
+}
+
+func bracketed(s string) (string, bool) {
+	if len(s) >= 3 && strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		name := s[1 : len(s)-1]
+		if isIdent(name) {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+func isIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		switch {
+		case r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+		case i > 0 && r >= '0' && r <= '9':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// handlersIn collects exported verb funcs from a parsed file.
+func handlersIn(f *ast.File) ([]Handler, error) {
+	seen := map[string]bool{}
+	var out []Handler
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name == nil {
+			continue
+		}
+		method, ok := verbs[fn.Name.Name]
+		if !ok {
+			continue
+		}
+		if seen[method] {
+			return nil, fmt.Errorf("duplicate %s handler (declare each verb once per file)", fn.Name.Name)
+		}
+		seen[method] = true
+		out = append(out, Handler{
+			Func:   fn.Name.Name,
+			Method: method,
+			Params: paramsOf(fn.Type.Params),
+			Return: resultsOf(fn.Type.Results),
+			View:   viewDirective(fn.Doc),
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return methodRank[out[i].Method] < methodRank[out[j].Method] })
+	return out, nil
+}
+
+func paramsOf(fl *ast.FieldList) []Param {
+	if fl == nil {
+		return nil
+	}
+	var out []Param
+	for _, field := range fl.List {
+		typ := exprString(field.Type)
+		if len(field.Names) == 0 {
+			out = append(out, Param{Type: typ})
+			continue
+		}
+		for _, n := range field.Names {
+			out = append(out, Param{Name: n.Name, Type: typ})
+		}
+	}
+	return out
+}
+
+func resultsOf(fl *ast.FieldList) []string {
+	if fl == nil {
+		return nil
+	}
+	var out []string
+	for _, field := range fl.List {
+		typ := exprString(field.Type)
+		if len(field.Names) == 0 {
+			out = append(out, typ)
+			continue
+		}
+		for range field.Names {
+			out = append(out, typ)
+		}
+	}
+	return out
+}
+
+func exprString(e ast.Expr) string {
+	var b strings.Builder
+	if err := printer.Fprint(&b, token.NewFileSet(), e); err != nil {
+		return "?"
+	}
+	return b.String()
+}
+
+// viewDirective reads an optional `//cozy:view <name>` from a handler's doc
+// comment, overriding the convention-mapped template name.
+func viewDirective(doc *ast.CommentGroup) string {
+	if doc == nil {
+		return ""
+	}
+	for _, c := range doc.List {
+		text := strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
+		if rest, ok := strings.CutPrefix(text, "cozy:view"); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return ""
+}
+
+// checkParams verifies a handler declares every path param with a supported
+// type. Non-path params are inputs (forms) and are left unconstrained here.
+func checkParams(file string, h Handler, pathParams []Param) error {
+	types := map[string]string{}
+	for _, p := range h.Params {
+		if p.Name != "" {
+			types[p.Name] = p.Type
+		}
+	}
+	for _, pp := range pathParams {
+		typ, ok := types[pp.Name]
+		if !ok {
+			return fmt.Errorf("routegen: %s: %s missing path parameter %q", file, h.Func, pp.Name)
+		}
+		switch typ {
+		case "string", "int", "int64":
+		default:
+			return fmt.Errorf("routegen: %s: %s path parameter %q has unsupported type %q (want string, int, or int64)", file, h.Func, pp.Name, typ)
+		}
+	}
+	return nil
+}
