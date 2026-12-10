@@ -100,3 +100,16 @@ Closes the gap between the current explicit-wiring API and the Rails-like, conve
   typed Redirect in v1); create handlers that must also re-render on validation
   failure are a known gap to revisit (needs a ctx-free render value or a result
   union).
+- **Scope parameter is generated** (rev 4, 2026-12-10). The author writes no
+  scope parameter: route files are generator input (`//go:build cozygen`) and the
+  generator emits a copy of each handler in `routes/<dir>/zz_gen.go` with
+  `db *data.Scope` prepended; `gen/routes_gen.go` then calls the copy with
+  `scope` first, and `Register(r, store *data.DB)` still panics on a nil handle.
+  Chosen over the author writing the parameter (a signature the generator also
+  depends on, in files that are not compiled anyway) and over inlining the body
+  into the adapter closure in `gen/` (types declared beside the handler would
+  stop resolving). Two rev 3 objections were wrong and are withdrawn: "the
+  authored file is not compiled" only means the build tag excludes it, not that
+  anything errors; and "the generated package must exist before the route
+  packages compile" is the ordering every generator has, which the custom
+  compile step already provides.

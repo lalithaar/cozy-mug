@@ -23,8 +23,9 @@ The fork was opened in ADR 0024 and closed on 2026-12-10: the scope is an
 
 ## 2. Users and use cases
 
-- **Route handler author.** Writes `func Get(db *data.Scope, id int64) NoteView`
-  and calls `db.Table[Note]().FindOrFail(id)` with no `ctx` argument.
+- **Route handler author.** Writes `func Get(id int64) NoteView` and calls
+  `db.Table[Note]().FindOrFail(id)` with no `ctx` argument. The generator
+  declares `db`; the author maintains no injected parameter.
 - **App author.** Calls `cozygen.Register(r, store.db)` once and keeps owning the
   handle, so tests can open their own database.
 - **Generator author (us).** Needs one clear rule for classifying a handler
@@ -34,8 +35,8 @@ The fork was opened in ADR 0024 and closed on 2026-12-10: the scope is an
 
 **Must**
 
-- R1. Every route handler's first parameter is `db *data.Scope`, and it receives a
-  scope bound to that request's context.
+- R1. Every handler reads its data through `db`, a value the generator declares
+  and binds to a scope for that request's context. No handler declares it.
 - R2. No ambient or global request state. Every data call in a generated handler
   carries the request context.
 - R3. The scanner classifies each parameter by a single, documented rule, and
@@ -50,7 +51,7 @@ The fork was opened in ADR 0024 and closed on 2026-12-10: the scope is an
 **Should**
 
 - R7. A handler that needs no data keeps the same shape and ignores `db`, so there
-  is one signature shape to read and one thing to remember.
+  is one signature shape to read and one name to remember.
 - R8. The dry-run table (`cozy routes`) shows which routes receive a scope.
 
 **Won't (this slice)**
@@ -99,12 +100,19 @@ is rewritten.
 - Position: **always first**, mandatory in every handler. Free position is dropped.
 - One `Register` signature even when no route reads data: `Register(r, *data.DB)`.
 - A scope passed by value (`data.Scope`) is rejected.
+- **The generator writes the scope parameter** (rev 4). The author writes no
+  scope parameter; the generator emits a copy of each handler in
+  `routes/<dir>/zz_gen.go` with `db *data.Scope` prepended, and the authored file
+  carries `//go:build cozygen`. Reasons: route files are generator input either
+  way, and a generated parameter cannot be got wrong or get out of sync.
 - Backward compatibility is not a goal while the framework is internal, so a
-  signature change is free when it makes the shape simpler. The generator does
-  not rewrite hand-written source (reason in the design doc, section 9).
+  signature change is free when it makes the shape simpler.
+- Buildability by plain `go build` is not a requirement: a compile step runs
+  before build, as already planned.
 
 ## 8. Open questions for review
 
 - Per-model accessors (`db.Notes.All()`) on top of `db.Table[Note]()`: build them
-  or not?
+  or not? The generated `db` makes the type a generator choice, so this changes
+  no authored file.
 - `FindOrFail` returns `(Note, error)`. Keep it, or add a panic-on-miss form?
