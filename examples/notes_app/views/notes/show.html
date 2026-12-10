@@ -1,0 +1,12 @@
+{{define "title"}}{{.Note.Title}} - cozy-mug{{end}}
+{{define "content"}}
+<article>
+  <h1>{{.Note.Title}}</h1>
+  <p class="body">{{linebreaksbr .Note.Body}}</p>
+  <form method="post" action="{{.URL "notes.delete" "id" .Note.ID}}" class="inline">
+    {{.CSRF}}
+    <button type="submit">Delete</button>
+  </form>
+  <p><a href="{{.URL "home"}}">Back</a></p>
+</article>
+{{end}}
