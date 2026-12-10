@@ -186,9 +186,14 @@ package, so normal `go build` compiles it once it exists; a fresh clone needs on
 generation step before it builds. Wiring generation into `cozy dev` and a
 `go:generate` line is todo item 2 and stays out of this slice.
 
-Route files themselves are ordinary Go files that must build, because the glue
-imports them. The `cozygen` build tag was a temporary guard for the sketch dirs;
-migrating a dir means deleting the tag.
+**Assumption withdrawn (rev 3).** Rev 2 required route files to build with plain
+`go build`. The human does not require that, and a generate step is expected. So
+buildability is no longer a design constraint, and "who writes the `db`
+parameter" is reopened as a fork (section 14). What remains true: a source file
+that is not type-checked gives no completion on `db.`, no rename, and no
+jump-to-definition while the handler is being written. With
+`//go:build cozygen`, `gopls` skips the file, so the editor is quiet rather than
+red; the quiet is the cost.
 
 ## 9. Alternatives considered
 
@@ -203,18 +208,13 @@ migrating a dir means deleting the tag.
   import resolution, a position rule, and six error cases to allow omitting one
   word.
 - **Generator inserts the parameter into the source.** Write `func Get(id int64)`
-  and let the generator turn it into `func Get(db *data.Scope, id int64)`. This
-  cannot work as stated: the body reads `db`, so the value must enter through
-  something the declaration names. There are only four doors (parameter, local,
-  package var, closure capture) and three of them are the ambient state we
-  rejected. To use a parameter, the generator must produce a *different* file
-  from the one being edited, which leaves one of two worlds: (a) the source file
-  does not compile and `gopls` paints it red for as long as it exists, or (b) the
-  generator edits hand-written source in place on every run. Both replace "this
-  is plain Go" with "this is a template that looks like Go", losing jump-to-
-  definition from the route file, honest stack traces, and diffable source. The
-  `c *core.Context` and `r *router.Router` comparison does not apply: those are
-  typed by the author too, in the signature and in `Register`.
+  and let generation produce `func Get(db *data.Scope, id int64)`. Rev 2 rejected
+  this because it assumed the authored file must compile. That assumption is
+  withdrawn (section 8), so this is reopened and laid out as a fork in section
+  14. The technical fact that survives: the value has to enter the body through
+  something in the file that runs, so generation must produce a different file
+  from the one being edited. The question is now what that costs, not whether it
+  is possible.
 - **`app.Config.RoutesDB`.** Acceptable now that compatibility is free, but the
   closure is one line; kept out until it repeats.
 - **`Register(r, func(context.Context) *data.Scope)`.** Rejected: one obvious
@@ -256,11 +256,51 @@ migrating a dir means deleting the tag.
 ## 13. Open questions for review
 
 1. **Per-model accessors.** `db.Notes.All()` versus `db.Table[Note]().All()`.
-   Table call: no codegen, one spelling for every type including local ones, but
-   the type parameter repeats at every call site. Accessor: shortest call site,
-   matches `db.Notes` in the sketches, but needs generated code against the model
-   set, gives two ways to reach a table, and fails for ad-hoc types. Not in this
-   slice either way.
+   Achievable without touching the data package: generate one type per app,
+   `type DB struct { *data.Scope; Notes *data.ScopedTable[Note]; ... }`, built per
+   request from `scope.Table[Note]()`, and handlers take `*app.DB`. Then
+   `db.Notes.All()` works, and so does `db.Table[Note]()` through the embedded
+   scope. Costs: the injected parameter type becomes app-generated instead of the
+   framework's, that generated package must exist before the route packages
+   compile, and there are two ways to reach a table. Buys: no type parameter at
+   call sites, and the call sites look like the sketches. Not in this slice.
 2. **Miss shape.** `FindOrFail` returns `(Note, error)`. A panic-on-miss form
    shortens the call site but turns a 404 into a panic. This doc keeps
    `(M, error)`, which the adapter already turns into a 404.
+
+## 14. Open fork: who writes the `db` parameter
+
+**A. The author writes it** (rev 2 rule): `func Get(db *data.Scope, id int64)`.
+The file compiles, the editor completes `db.`, and the signature is correct
+before any generation runs.
+
+**B. The generator inserts it**: the author writes
+`func Get(id int64) NoteView { ... db ... }` in a file excluded from builds, and
+`cozy generate` writes `routes/<dir>/zz_gen.go` in the same package with
+`db *data.Scope` prepended and the body unchanged. `gen/routes_gen.go` then binds
+routes to those functions.
+
+What B needs to work, and what it costs:
+
+- The source must be excluded from the build, or two files declare the same
+  function. `//go:build cozygen` does it, and `gopls` then skips the file.
+- Generation must run before build and before `go test` in that package. A stale
+  file runs old code silently; a missing one fails the build. `cozy dev` and a
+  `go:generate` line cover the normal path. A plain `go test ./...` on a fresh
+  clone does not, unless the generated file is committed.
+- No completion on `db.`, no rename, no jump-to-definition inside the body while
+  writing it. A stub file cannot fix this: `_`-prefixed and build-excluded files
+  are invisible to `gopls` too.
+- Stack traces point at `zz_gen.go`. Normal for codegen, but debugging a handler
+  means reading the generated copy.
+- The route dir becomes half hand-written, half generated. `zz_gen.go` can be
+  gitignored, at the cost above.
+
+What B buys, measured: one clause per handler (`db *data.Scope, `) and a
+signature the author cannot get wrong. That is the whole gain, because `db` is
+still written by hand in the body.
+
+**Middle path.** The scaffold and `cozy routes --new` write the parameter, and so
+does any snippet. The author types nothing, the file still compiles, and there is
+no second copy of the body. Recommended unless B buys something beyond the one
+clause.
