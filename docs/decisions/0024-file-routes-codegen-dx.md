@@ -124,3 +124,15 @@ Closes the gap between the current explicit-wiring API and the Rails-like, conve
   creates: a type declared in the route package (`NoteView`, `NoteForm`) cannot be
   named from `gen/`, so those types must move to a compiled package or be
   generated with the route (design doc 13.1).
+- **Scope adapter is generated per route directory** (2026-12-10, built). With the
+  inlined-closure shape, the adapter has to sit in the route package or the
+  handler's types cannot resolve, so `cozy routes --gen` now writes
+  `routes/<dir>/zz_gen.go` (package of that dir, `Register(r, appDB)` holding the
+  closures) and a thin `gen/routes_gen.go` that calls each directory in import-path
+  order and panics on a nil handle. Consequences: a file with no verb handler is
+  not generator input (no tag, compiled normally) and holds the view/form types; a
+  file with a verb handler must carry `//go:build cozygen`; the scanner skips its
+  own `zz_gen.go`. Blocker found while compiling a real app: Go rejects `[id].go`
+  as an input file name and `[id]/` as an import path, so brackets cannot appear in
+  any path that compiles. Member-route naming needs a new shape; design doc 13.2
+  lists the options and nothing is decided.

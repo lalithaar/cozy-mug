@@ -86,7 +86,7 @@ func writeRoutes(dir, out, module, pkg string, routes []routegen.Route) error {
 		out = filepath.Join(filepath.Dir(absDir), "gen", "routes_gen.go")
 	}
 
-	src, err := routegen.Emit(routes, routegen.Options{
+	aggregate, copies, err := routegen.Emit(routes, routegen.Options{
 		Module:    modPath,
 		RoutesDir: relDir,
 		Package:   pkg,
@@ -94,17 +94,25 @@ func writeRoutes(dir, out, module, pkg string, routes []routegen.Route) error {
 	if err != nil {
 		return err
 	}
+	// Per-directory files first: each holds the adapter closures for its own
+	// routes, in the route package.
+	for _, c := range copies {
+		path := filepath.Join(absDir, filepath.FromSlash(c.Path))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, c.Src, 0o644); err != nil {
+			return err
+		}
+		fmt.Printf("generated %s\n", filepath.ToSlash(path))
+	}
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return err
 	}
-	if err := os.WriteFile(out, src, 0o644); err != nil {
+	if err := os.WriteFile(out, aggregate, 0o644); err != nil {
 		return err
 	}
-	relOut, err := filepath.Rel(".", out)
-	if err != nil {
-		relOut = out
-	}
-	fmt.Printf("generated %s\n", filepath.ToSlash(relOut))
+	fmt.Printf("generated %s\n", filepath.ToSlash(out))
 	return nil
 }
 

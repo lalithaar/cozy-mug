@@ -1,7 +1,7 @@
 # PRD — Request scope injection for file routes (ADR 0024)
 
 - Status: draft, for review before implementation
-- Date: 2026-12-10 (rev 5: the generator inlines the body and declares `db`)
+- Date: 2026-12-10 (rev 6: per-directory generated files; built)
 - Related: `docs/decisions/0024-file-routes-codegen-dx.md`, `docs/specs/design-scope-injection.md`
 - Tracking: `docs/todo-codegen-dx.md` items 3 and 5
 
@@ -54,8 +54,8 @@ compiles them and never reports them.
   carries the request context.
 - R3. The scanner classifies each authored parameter by one documented rule, and
   rejects a declared scope with a clear error.
-- R4. The generated glue compiles, is gofmt'd, deterministic, and safe to delete
-  and regenerate.
+- R4. The generated files compile, are gofmt'd, deterministic, and safe to delete
+  and regenerate: one `zz_gen.go` per route directory, plus `gen/routes_gen.go`.
 - R5. A route that needs no data declares no parameters and does not use `db`. It
   still works, and the glue stays uniform: the closure still declares `db`.
 - R6. Failing fast at boot is allowed when wiring is wrong (per `0007`); failing
@@ -65,7 +65,8 @@ compiles them and never reports them.
 
 - R7. A handler keeps its own `return` statements unchanged. The generator wraps
   the body, it does not rewrite it.
-- R8. Nothing generated lands in the route tree. The only output is `gen/`.
+- R8. The adapter sits in the route directory, so a handler's own types resolve
+  there. `gen/` holds only the aggregate that calls each directory.
 
 **Won't (this slice)**
 
@@ -104,8 +105,13 @@ compiles them and never reports them.
   strange error. The scanner reports it first, with the fix in the message.
 - **Editor support.** `gopls` reports `db` undefined in every route file. True
   before this slice too. A framework editor is separate work, not this PRD.
-- **Type reachability.** A type declared in a route file cannot be named from
-  `gen/`. Design doc 13.1 settles where view and form types live.
+- **Type reachability.** A type declared in a tagged file is never compiled, so
+  `NoteView` would be undefined in the generated adapter. View and form types live
+  in an untagged file in the same directory (design doc 13.1).
+- **Bracketed names cannot compile.** Go rejects `[id].go` as a file name and
+  `[id]/` as an import path, so member routes cannot use brackets once their
+  directory is a package. Not decided; design doc 13.2 lists the options. No
+  member route ships in this slice.
 
 ## 6. Rollout
 

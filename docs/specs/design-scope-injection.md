@@ -1,7 +1,7 @@
 # Design — Scope injection into file-route handlers
 
 - Status: draft, for review before implementation
-- Date: 2026-12-10 (rev 5: the generator inlines the body and declares `db`)
+- Date: 2026-12-10 (rev 6: per-directory generated files; built)
 - Related: ADR 0024, `docs/specs/prd-scope-injection.md`
 - Code today: `internal/routegen/routegen.go` (scanner), `internal/routegen/emit.go`
   (emitter), `data/scope.go`, `cmd/cozy/routes.go`
@@ -17,10 +17,7 @@ every edge case and its outcome, the error text, and the test plan. It covers
 this slice only. The framework is internal, so signatures may change freely;
 backward compatibility is not a constraint.
 
-**Rev 5 is the shape the human signed off on.** A route file carries the
-`//go:build cozygen` tag, so `go build` never compiles it. The generator reads
-the file, inlines the handler body into its adapter closure, and declares `db`
-there. The author writes no scope parameter and maintains no signature:
+A route file carries the `//go:build cozygen` tag, so `go build` never compiles it. The generator reads the file, inlines the  handler body into its adapter closure, and declares `db` there. The author writes no scope parameter and maintains no signature:
 
 ```go
 r.Get("/notes/{id}", func(c *core.Context) core.Response {
@@ -32,10 +29,12 @@ r.Get("/notes/{id}", func(c *core.Context) core.Response {
 })
 ```
 
-Rev 4 of this doc recorded the other variant (a generated copy per route
-directory). That was my error, not a decision: the human signed off on the
-inlined form, and rev 4 mis-recorded it. The copy and the reasons it lost are in
-section 14.
+**Rev 6 (built).** The inlined adapter is written into the route directory, as
+`routes/<dir>/zz_gen.go`, in the route package, so the handler's own types and
+imports resolve there; `gen/routes_gen.go` is a thin aggregate that calls each
+directory's `Register`. That resolves open question 13.1 (types live in an
+untagged file in the same directory) and exposes 13.2: a bracketed name cannot
+appear in any path that compiles.
 
 ## 2. Goals and non-goals
 
@@ -44,7 +43,8 @@ section 14.
 - One handler shape, readable at a glance, with no ambiguity to resolve.
 - The author writes no injected parameter and maintains no signature the
   generator also depends on.
-- One generated file: `gen/routes_gen.go`, plus nothing in the route tree.
+- One generated adapter file per route directory, plus the aggregate in `gen/`.
+- The handler's own types resolve without being copied or moved.
 - Generated glue that is obvious, deterministic, gofmt-clean, and type-checked by
   the compiler rather than by the scanner.
 - Explicit, testable behavior for every wrong signature.
@@ -69,8 +69,10 @@ section 14.
 3. **The body is inlined, not copied into a second function.** The body becomes a
    function literal of the handler's declared return types, called at once, so
    `return` statements stay exactly as written.
-4. **Nothing is generated inside the route tree.** Route files are input; the only
-   output is `gen/routes_gen.go`.
+4. **The adapter lives in the route directory**, as `routes/<dir>/zz_gen.go`, in
+   the route package, so the handler's types and imports resolve there.
+   `gen/routes_gen.go` is a thin aggregate: it calls each directory's
+   `Register(r, appDB)`, sorted by import path.
 5. Everything else in the signature is unchanged: path params matched **by name**
    against `{param}`, then at most one form input (`form.Bind`).
 6. The generated entry point is `Register(r *router.Router, appDB *data.DB)`.
@@ -111,22 +113,34 @@ package routes
 func Get() AboutView { return AboutView{} }
 ```
 
-Generated glue (`gen/routes_gen.go`):
+Its view and form types live in a file without the tag, in the same directory
+(`routes/notes/views.go`), so the compiled package has them:
 
 ```go
+package notes
+
+type NoteView struct {
+	Note Note
+	Err  error
+}
+```
+
+Generated, in the route directory (`routes/notes/zz_gen.go`):
+
+```go
+package notes
+
 func Register(r *router.Router, appDB *data.DB) {
-	if appDB == nil {
-		panic("cozygen: Register(r, nil): GET /notes/{id} needs a database handle")
-	}
+	// GET /notes/{id}
 	r.Get("/notes/{id}", func(c *core.Context) core.Response {
-		idArg, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		if err != nil {
 			return c.Error(core.NotFound(err))
 		}
 		db := appDB.With(c.R.Context())
 		_ = db
 		v := func() NoteView {
-			n, err := db.Table[Note]().FindOrFail(idArg)
+			n, err := db.Table[Note]().FindOrFail(id)
 			if err != nil {
 				return NoteView{Err: err}
 			}
@@ -134,6 +148,18 @@ func Register(r *router.Router, appDB *data.DB) {
 		}()
 		return c.Render(http.StatusOK, "notes/show", &v)
 	})
+}
+```
+
+Generated aggregate (`gen/routes_gen.go`):
+
+```go
+func Register(r *router.Router, appDB *data.DB) {
+	if appDB == nil {
+		panic("cozygen: Register(r, nil): GET / needs a database handle")
+	}
+	r0.Register(r, appDB)
+	r1.Register(r, appDB)
 }
 ```
 
@@ -191,7 +217,7 @@ that declares its own `db` (E28).
 | E16 | `DELETE` handler | unchanged: must return `core.Response` or set `//cozy:view` |
 | E17 | returns `(NoteView, error)` | unchanged: the error goes through `c.Error` |
 | E18 | two input-like params | **error**: at most one input param |
-| E19 | authored file missing `//go:build cozygen` | **error**: the file would compile and fail on undefined `db`; the scanner names the file |
+| E19 | handler file missing `//go:build cozygen` | **error**: the scanner names the file. A file with no verb handler (view and form types) needs no tag and is compiled normally. |
 | E20 | nested route dir (`routes/notes/[id]/edit.go`) | same rules; the route path comes from the directory, not from a package |
 | E21 | request cancelled mid-handler | the data error reaches `c.Error`; no change |
 | E22 | `db.Tx(...)` inside a handler | supported; do not build a second scope inside the tx |
@@ -207,6 +233,8 @@ that declares its own `db` (E28).
 | E32 | handler written before generation runs | `gopls` reports `db` undefined; not a build error, the file is excluded |
 | E33 | `gofmt`/`go vet` over the repo | sees `gen/`, not the route files (unchanged from before this slice) |
 | E34 | generated glue missing (fresh clone) | the app fails to build until generation runs; `cozy dev` and CI generate first |
+| E35 | route file `[id].go`, or dir `[id]/` | **blocked**: Go rejects a bracketed name in any compiled path, so that directory cannot be a package (13.2) |
+| E36 | view or form types sit in the tagged file | **error** in generated code: `undefined: NoteView`. They belong in an untagged file in the same directory. |
 
 Rev 2 made the scope the first parameter and treated a missing or misordered one
 as an error. Rev 5 makes a declared scope an error instead, because the scope is
@@ -228,15 +256,18 @@ Follow the existing `routegen: <file>: <func>: …` shape:
 
 Order:
 
-1. Scan the authored route files (`//go:build cozygen`, never compiled).
-2. Write `gen/routes_gen.go`: `Register(r, appDB)`, one adapter per route with the
-   body inlined and `db` declared in the closure.
-3. Build.
+1. Scan the route files: handler files (`//go:build cozygen`) and the untagged
+   type files beside them.
+2. Write `routes/<dir>/zz_gen.go` per directory: `Register(r, appDB)`, one adapter
+   per route with the body inlined and `db` declared in the closure.
+3. Write `gen/routes_gen.go`: the aggregate that calls each directory.
+4. Build.
 
-Route packages are never compiled, so nothing imports them and no generated file
-lands in the route tree. The only ordering constraint is generate-then-build,
-which the custom compile step provides. Rev 3 listed the generated package
-existing before build as a cost; it is the same single step here.
+Both outputs come from one scan, so the only ordering constraint is
+generate-then-build, which the custom compile step provides. Rev 3 listed the
+generated package existing before build as a cost; it is the same single step.
+`zz_gen.go` can be gitignored, but then the route packages do not compile until
+generation runs.
 
 `gen/` stays gitignored. `cozy dev` regenerates on change; CI runs the same
 generate step before `go build` and `go test`. A plain `go test ./...` on a fresh
@@ -295,8 +326,10 @@ this slice and after it.
 3. **Body fidelity.** The inlined body keeps comments and statement order; a
    second run changes no bytes (E24).
 4. **Real compile.** A temp module with `replace` to this repo: write route files,
-   generate, then `go build`, so the emitted glue is checked by the compiler and
-   not only as text. Not a committed test until the generate step is wired.
+   generate, then `go build` and `go vet`. Done for this rev: `routes/index.go`
+   plus an untagged types file plus `routes/notes/index.go` (form input) generated
+   clean and built. A `[id].go` member route does not build, see 13.2. Not a
+   committed test until the generate step is wired.
 5. **Repo gates.** Generate, then `go build ./...`, `go vet ./...`, `gofmt -l`,
    `go test ./...`.
 
@@ -315,15 +348,20 @@ this slice and after it.
 
 ## 13. Open questions for review
 
-1. **Where do view and form types live?** The inlined body runs in `gen/`, so a
-   type it names must be importable from there. A model type (`Note`) is in the
-   app package and imports fine. `NoteView`/`NoteForm` declared beside the handler
-   in the route package would not. Two ways out: (a) declare view and form types
-   in a compiled package the app owns (for example the app package or a `views`
-   Go package), and let route files import them; (b) generate one package per
-   route dir so the route file's other declarations can be copied with it. (a)
-   matches "views are data shapes, not route logic"; (b) keeps one file per route
-   dir. Unresolved; blocks nothing in the emitter except the import set (E30).
+1. **Where do view and form types live?** Resolved in rev 6: in a file without
+   the build tag, in the same route directory. The generated adapter sits in that
+   package, so the names resolve with no import and no copy. A file with no verb
+   handler is not generator input, so the scanner skips it and it compiles
+   normally. A type may also come from the app package, if the route file imports
+   it; the generated file copies that import.
+2. **Bracketed paths cannot compile.** Go rejects `[id].go` as an input file name
+   ("invalid input file name") and `routes/notes/[id]` as an import path
+   ("invalid char '['"). So a member route written as `[id].go`, or as a `[id]/`
+   directory, cannot hold a compiled package, which is now required. This blocks
+   the member-route convention and needs a new name shape. Options: any non-index
+   file is a member whose name is the path param (`routes/notes/id.go` ->
+   `/notes/{id}`), or an underscore marker (`routes/notes/_id.go`), which the go
+   tool ignores anyway. Not decided; the emitter does not care which name wins.
 2. **Per-model accessors.** `db.Notes.All()` versus `db.Table[Note]().All()`.
    Cheap to add: `db` is a generated local, so its type is a generator choice and
    no authored file changes. Cost: two ways to reach a table. Not in this slice.
