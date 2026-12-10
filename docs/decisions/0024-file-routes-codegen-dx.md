@@ -113,3 +113,14 @@ Closes the gap between the current explicit-wiring API and the Rails-like, conve
   anything errors; and "the generated package must exist before the route
   packages compile" is the ordering every generator has, which the custom
   compile step already provides.
+- **Scope injection is an inlined closure local** (rev 5, 2026-12-10; supersedes
+  the rev 4 note above). The author declares no scope parameter: route files are
+  generator input (`//go:build cozygen`) and `cozy` re-emits each handler body
+  inside the adapter, where it declares `db := appDB.With(c.R.Context())` and
+  calls no other function. The body appears once; nothing is generated in the
+  route tree; `Register(r *router.Router, appDB *data.DB)` panics on a nil handle.
+  Rev 4 recorded a generated copy per route dir (`zz_gen.go`); that was my
+  mis-record, not a decision, and is withdrawn. Open item that the inlined form
+  creates: a type declared in the route package (`NoteView`, `NoteForm`) cannot be
+  named from `gen/`, so those types must move to a compiled package or be
+  generated with the route (design doc 13.1).

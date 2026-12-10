@@ -1,7 +1,7 @@
 # PRD — Request scope injection for file routes (ADR 0024)
 
 - Status: draft, for review before implementation
-- Date: 2026-12-10
+- Date: 2026-12-10 (rev 5: the generator inlines the body and declares `db`)
 - Related: `docs/decisions/0024-file-routes-codegen-dx.md`, `docs/specs/design-scope-injection.md`
 - Tracking: `docs/todo-codegen-dx.md` items 3 and 5
 
@@ -19,43 +19,53 @@ options, and both are wrong for this project:
   framework type back in every handler signature.
 
 The fork was opened in ADR 0024 and closed on 2026-12-10: the scope is
-**injected**, not ambient state. Rev 4 fixes the injection point: the generator
-declares `db` in a generated copy of the handler, and the author declares no
-parameter. Route files are generator input (`//go:build cozygen`), so `go build`
-never compiles them and never reports them.
+**injected**, not ambient state. The generator binds it inside its own adapter, so
+the author writes `db.Table[Note]()` and declares no parameter:
+
+```go
+r.Get("/notes/{id}", func(c *core.Context) core.Response {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	...
+	db := appDB.With(c.R.Context())
+	// your body, unchanged
+})
+```
+
+Route files are generator input (`//go:build cozygen`), so `go build` never
+compiles them and never reports them.
 
 ## 2. Users and use cases
 
 - **Route handler author.** Writes `func Get(id int64) NoteView` and calls
-  `db.Table[Note]().FindOrFail(id)` with no `ctx` argument. The generator
-  declares `db`; the author maintains no injected parameter.
-- **App author.** Calls `cozygen.Register(r, app.db)` once and keeps owning the
+  `db.Table[Note]().FindOrFail(id)` with no `ctx` argument. The generator declares
+  `db`; the author maintains no injected parameter.
+- **App author.** Calls `cozygen.Register(r, appDB)` once and keeps owning the
   handle, so tests can open their own database.
-- **Generator author (us).** Needs one rule for writing the scope into a copy of
-  each handler, so the scanner and the emitter cannot disagree.
+- **Generator author (us).** Needs one rule for inlining a handler body into an
+  adapter, so the scanner and the emitter cannot disagree.
 
 ## 3. Requirements
 
 **Must**
 
-- R1. Every handler reads its data through `db`, a value the generator declares
-  and binds to a scope for that request's context. No handler declares it.
+- R1. Every handler reads its data through `db`, a local the generator declares in
+  the adapter and binds to that request's context. No handler declares it.
 - R2. No ambient or global request state. Every data call in a generated handler
   carries the request context.
-- R3. The scanner and the emitter share one rule: the copy takes `db` first,
-  then the author's parameters. A declared scope is rejected with a clear error.
-- R4. The generated code (the per-dir copies and `gen/`) compiles, is gofmt'd,
-  deterministic, and safe to delete and regenerate.
+- R3. The scanner classifies each authored parameter by one documented rule, and
+  rejects a declared scope with a clear error.
+- R4. The generated glue compiles, is gofmt'd, deterministic, and safe to delete
+  and regenerate.
 - R5. A route that needs no data declares no parameters and does not use `db`. It
-  still works, and the glue stays uniform: the copy still takes `db`.
+  still works, and the glue stays uniform: the closure still declares `db`.
 - R6. Failing fast at boot is allowed when wiring is wrong (per `0007`); failing
   silently at request time is not.
 
 **Should**
 
-- R7. A handler that needs no data keeps the same shape and ignores `db`, so there
-  is one signature shape to read and one name to remember.
-- R8. The dry-run table (`cozy routes`) shows which routes receive a scope.
+- R7. A handler keeps its own `return` statements unchanged. The generator wraps
+  the body, it does not rewrite it.
+- R8. Nothing generated lands in the route tree. The only output is `gen/`.
 
 **Won't (this slice)**
 
@@ -65,14 +75,14 @@ never compiles them and never reports them.
   hatch.
 - No typed redirect return, no create/redirect-or-rerender union, no typed view
   index. Those are separate ADR 0024 items.
-- No ambient variadic `...any` context bag. Explicit parameter only.
+- No ambient variadic `...any` context bag. Explicit injection only.
 
 ## 4. Success criteria
 
-- One app (`examples/notes_app`) boots on a generated `Register(r, store)` and
-  serves handlers that read `db`, with no global DB.
+- `cozy routes --gen` writes one `gen/routes_gen.go` with `Register(r, appDB)`, and
+  every adapter declares `db` and calls the handler body inline.
 - After the generate step: `go build ./...`, `go vet ./...`, `go test ./...` green
-  on the branch.
+  on the branch, and a temp app proves the emitted glue compiles against this repo.
 - Edge cases in the design doc each have either a test or an explicit "rejected
   with this error" test.
 - Regenerating twice produces byte-identical output.
@@ -84,17 +94,18 @@ never compiles them and never reports them.
 - **Signature churn.** `Register` gains a parameter. Any app that already calls
   the old signature breaks. Today only the example and tests do, so the cost is
   small, but the generated signature becomes public API for apps.
-- **Hidden capture.** A handler could still stash the scope in a package variable.
-  We cannot prevent it; we document it as a bug and keep the convention visible.
+- **Hidden capture.** A handler could still stash `db` in a package variable. We
+  cannot prevent it; we document it as a bug and keep the convention visible.
 - **Scope creep of the injected set.** Once one framework value is injected, every
   later request-scoped feature wants one. The design doc fixes the rule now so
   additions are explicit.
-- **Build tag confusion.** Every route file carries `//go:build cozygen` now.
-  Forgetting it puts two functions with the same name in one package, and the
-  build fails in the route dir. The component that fails is the copy, not the
-  authored file, which reads as confusing in an editor.
-- **Editor support.** `gopls` reports `db` undefined in every route file. This is
-  true before this slice too. A framework editor is separate work, not this PRD.
+- **Build tag required.** Every route file carries `//go:build cozygen`. Without
+  it the file compiles as normal Go and fails on undefined `db`, which reads as a
+  strange error. The scanner reports it first, with the fix in the message.
+- **Editor support.** `gopls` reports `db` undefined in every route file. True
+  before this slice too. A framework editor is separate work, not this PRD.
+- **Type reachability.** A type declared in a route file cannot be named from
+  `gen/`. Design doc 13.1 settles where view and form types live.
 
 ## 6. Rollout
 
@@ -105,16 +116,17 @@ is rewritten.
 
 ## 7. Decisions taken in review (2026-12-10)
 
-- One `Register` signature even when no route reads data: `Register(r, *data.DB)`,
-  and it panics at boot on a nil handle.
-- A declared scope is an error, in any form (rev 4). Superseded: rev 2 made the
-  scope the first parameter, always present and found by position, and rejected a
-  by-value `data.Scope`. The reasoning is kept in the design doc, section 6.
-- **The generator writes the scope parameter** (rev 4). The author writes no
-  scope parameter; the generator emits a copy of each handler in
-  `routes/<dir>/zz_gen.go` with `db *data.Scope` prepended, and the authored file
-  carries `//go:build cozygen`. Reasons: route files are generator input either
-  way, and a generated parameter cannot be got wrong or get out of sync.
+- **The generator inlines the body and declares `db`** (rev 5, human sign-off).
+  The author writes no scope parameter, nothing is generated in the route tree, and
+  the body appears once, inside the adapter closure. Superseded: rev 1–2 (author
+  writes `db *data.Scope` first) and rev 4 (generated copy per route dir, which I
+  recorded by mistake). Reasoning is kept in the design doc, sections 9 and 14.
+- One `Register` signature even when no route reads data:
+  `Register(r *router.Router, appDB *data.DB)`, and it panics at boot on a nil
+  handle.
+- A declared scope is an error, in any form: named `db`, or typed `*data.Scope`.
+- Injection is by name, not by position. A later injected value is one more local
+  the generator declares.
 - Backward compatibility is not a goal while the framework is internal, so a
   signature change is free when it makes the shape simpler.
 - Buildability by plain `go build` is not a requirement: a compile step runs
@@ -122,7 +134,9 @@ is rewritten.
 
 ## 8. Open questions for review
 
+- Where do view and form types live, so the inlined body can name them from
+  `gen/`? Design doc 13.1.
 - Per-model accessors (`db.Notes.All()`) on top of `db.Table[Note]()`: build them
-  or not? The generated `db` makes the type a generator choice, so this changes
-  no authored file.
+  or not? The generated `db` makes the type a generator choice, so this changes no
+  authored file.
 - `FindOrFail` returns `(Note, error)`. Keep it, or add a panic-on-miss form?

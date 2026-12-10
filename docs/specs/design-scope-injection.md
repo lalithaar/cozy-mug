@@ -1,7 +1,7 @@
 # Design — Scope injection into file-route handlers
 
 - Status: draft, for review before implementation
-- Date: 2026-12-10 (rev 4: the generator writes the scope parameter)
+- Date: 2026-12-10 (rev 5: the generator inlines the body and declares `db`)
 - Related: ADR 0024, `docs/specs/prd-scope-injection.md`
 - Code today: `internal/routegen/routegen.go` (scanner), `internal/routegen/emit.go`
   (emitter), `data/scope.go`, `cmd/cozy/routes.go`
@@ -9,20 +9,33 @@
 ## 1. Context and scope
 
 ADR 0024 makes file routes the convention and generates the wiring. The scope
-fork is closed: a handler that needs data reads it through `db`, and the
-generated glue builds `db` per request from the app's `*data.DB`.
+fork is closed: a handler reads its data through `db`, and the generated glue
+binds `db` per request from the app's `*data.DB`.
 
 This doc fixes the rules: the authored handler shape, what the generator emits,
 every edge case and its outcome, the error text, and the test plan. It covers
 this slice only. The framework is internal, so signatures may change freely;
 backward compatibility is not a constraint.
 
-A route file is generator input, not a compiled file. It carries the
-`//go:build cozygen` tag, no build or test ever type-checks it, and a route
-package compiles only through the generated file next to it. The custom compile
-step already planned for this framework (section 8) is the normal path. Standard
-`gopls` does not type-check these files either way; that is accepted, and an
-editor for the framework is separate work.
+**Rev 5 is the shape the human signed off on.** A route file carries the
+`//go:build cozygen` tag, so `go build` never compiles it. The generator reads
+the file, inlines the handler body into its adapter closure, and declares `db`
+there. The author writes no scope parameter and maintains no signature:
+
+```go
+r.Get("/notes/{id}", func(c *core.Context) core.Response {
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	...
+	db := appDB.With(c.R.Context())
+	// your body, unchanged
+	v := ...
+})
+```
+
+Rev 4 of this doc recorded the other variant (a generated copy per route
+directory). That was my error, not a decision: the human signed off on the
+inlined form, and rev 4 mis-recorded it. The copy and the reasons it lost are in
+section 14.
 
 ## 2. Goals and non-goals
 
@@ -31,6 +44,7 @@ editor for the framework is separate work.
 - One handler shape, readable at a glance, with no ambiguity to resolve.
 - The author writes no injected parameter and maintains no signature the
   generator also depends on.
+- One generated file: `gen/routes_gen.go`, plus nothing in the route tree.
 - Generated glue that is obvious, deterministic, gofmt-clean, and type-checked by
   the compiler rather than by the scanner.
 - Explicit, testable behavior for every wrong signature.
@@ -41,37 +55,31 @@ editor for the framework is separate work.
   a `*core.Context` parameter.
 - Per-model accessors (`db.Notes.All()`). Separate decision, see section 13.
 - Changing the data layer. `data.Scope` exists and is tested.
-- Migrating `examples/app`, which does not build and is a separate task.
+- Migrating `examples/notes_app` in this slice; its route stubs are not real
+  bodies yet (section 11).
 - Any runtime reflection, container, or DI library.
 
 ## 3. Decision summary
 
-1. **The author does not declare the scope.** A route file declares only path
-   params and the optional form input: `func Get(id int64) NoteView`.
-2. **`db` is the reserved name of the request scope.** The generator prepends
-   `db *data.Scope` to a generated copy of each handler, so a body that writes
-   `db.Table[Note]()` type-checks against it. A declared parameter named `db` is
-   an error (E9), and so is a declared parameter typed `*data.Scope` (E4).
-3. The generated copy lives in the **route package**, in `zz_gen.go`, and is
-   written from the authored file. The authored file is excluded with
-   `//go:build cozygen`; the copy is compiled with the plain tag.
-4. Everything else in the signature is unchanged: path params matched **by
-   name** against `{param}`, then at most one form input (`form.Bind`).
-5. The generated entry point is `Register(r *router.Router, store *data.DB)`.
-6. Every adapter starts with `scope := store.With(c.R.Context())` and passes
-   `scope` as the first argument to the generated copy.
-7. `Register` panics at boot when `store == nil`. Every route needs it, so there
-   is no partial case.
-8. A route that uses no data keeps the same shape and ignores `db`. Go allows
-   unused parameters, so the copy has one unused word and no warning.
+1. **The author does not declare the scope.** A handler declares only path params
+   and the optional form input: `func Get(id int64) NoteView`.
+2. **`db` is the reserved name of the request scope.** The generator inlines the
+   body into the adapter and declares `db`: `db := appDB.With(c.R.Context())`. A
+   declared parameter named `db`, or typed `*data.Scope`, is an error (E4, E5, E9).
+3. **The body is inlined, not copied into a second function.** The body becomes a
+   function literal of the handler's declared return types, called at once, so
+   `return` statements stay exactly as written.
+4. **Nothing is generated inside the route tree.** Route files are input; the only
+   output is `gen/routes_gen.go`.
+5. Everything else in the signature is unchanged: path params matched **by name**
+   against `{param}`, then at most one form input (`form.Bind`).
+6. The generated entry point is `Register(r *router.Router, appDB *data.DB)`.
+7. `Register` panics at boot when `appDB == nil`, naming the first route bound.
+8. A route that uses no data keeps the same shape and ignores `db`. The closure
+   emits `_ = db`, so one rule covers every route and the output stays uniform.
 9. Injection is by **name, not by position**. A later injected value (`ctx`,
-   `session`) is one more reserved name that the generator declares, so the
-   handler prefix never has to be numbered or reordered.
-
-Why the generator writes it, and not the author: the author keeps writing
-`db.Table[Note]()`, so `db` has to be in scope in the file that compiles. Only a
-generated file can do that without the author maintaining a signature. The two
-ways to do it are in section 14; rev 4 picks the copy in the route package.
+   `session`) is one more local the generator declares, so nothing is numbered or
+   reordered.
 
 ## 4. API surface
 
@@ -103,36 +111,27 @@ package routes
 func Get() AboutView { return AboutView{} }
 ```
 
-Generated copy, written next to it (`routes/notes/zz_gen.go`). Only the
-parameter list changes; the body is copied unchanged:
+Generated glue (`gen/routes_gen.go`):
 
 ```go
-// Code generated by cozy; DO NOT EDIT.
-
-package notes
-
-import "github.com/lalithaar/cozy-mug/data"
-
-func Get(db *data.Scope, id int64) NoteView {
-	n, err := db.Table[Note]().FindOrFail(id)
-	if err != nil {
-		return NoteView{Err: err}
+func Register(r *router.Router, appDB *data.DB) {
+	if appDB == nil {
+		panic("cozygen: Register(r, nil): GET /notes/{id} needs a database handle")
 	}
-	return NoteView{Note: n}
-}
-```
-
-Generated wiring (`gen/routes_gen.go`):
-
-```go
-func Register(r *router.Router, store *data.DB) {
 	r.Get("/notes/{id}", func(c *core.Context) core.Response {
 		idArg, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		if err != nil {
 			return c.Error(core.NotFound(err))
 		}
-		scope := store.With(c.R.Context())
-		v := n0.Get(scope, idArg)
+		db := appDB.With(c.R.Context())
+		_ = db
+		v := func() NoteView {
+			n, err := db.Table[Note]().FindOrFail(idArg)
+			if err != nil {
+				return NoteView{Err: err}
+			}
+			return NoteView{Note: n}
+		}()
 		return c.Render(http.StatusOK, "notes/show", &v)
 	})
 }
@@ -143,114 +142,105 @@ App call site:
 ```go
 app.Run(app.RunConfig{
 	...
-	Routes: func(r *router.Router) { cozygen.Register(r, notesDB) },
+	Routes: func(r *router.Router) { cozygen.Register(r, appDB) },
 })
 ```
 
-`Register`'s parameter is named `store`, not `db`, so the per-request local `db`
-contract in a handler is never confused with the pool handle.
+`Register`'s parameter is named `appDB`, not `db`, so it never reads as the
+per-request scope. `app.Config.Routes` stays `func(*router.Router)`.
 
-`app.Config.Routes` stays `func(*router.Router)`. With backward compatibility off
-the table, a second public field (`RoutesDB func(*router.Router, *data.DB)`) is
-also acceptable; the one-line closure is kept because it needs no new framework
-API and reads fine. Revisit if every app writes the same closure.
+The literal's result list is the handler's: one value, or `(V, error)`, or
+`core.Response`. For `(V, error)` the generator keeps today's shape: `v, err :=
+func() (V, error) { ... }()`, then `c.Error(err)`.
 
 ## 5. Scanner rules
 
 The scanner reads the authored file and classifies the parameters the author
-wrote. The scope is not among them; the emitter prepends it.
+wrote. The scope is not among them; it is a local in the generated closure.
 
 | Position | Role | Rule |
 |---|---|---|
 | any, by name | path param | name matches `{param}` in the pattern; type `string`, `int`, or `int64` |
 | leftover | form input | at most one; becomes `form.Bind[T](c)`, and `.Value` is passed |
 | never | scope | a param named `db`, or typed `*data.Scope`, is an error |
+| file | build tag | `//go:build cozygen` is required |
 
-The `data` import is added to the copy by the generator, so a route file needs no
-`data` import at all.
-
-Because the copy is in the route package, types the author uses (`NoteView`,
-`NoteForm`, a model) keep resolving with no extra work: the copy reuses the
-file's import block, and package-local names are local to the copy too. This is
-the reason the copy goes in the route package rather than into `gen/`
-(section 14).
+The scanner reads the inlined body too, for two reasons: to collect the
+identifiers that decide which imports `gen/` needs (E30), and to report a body
+that declares its own `db` (E28).
 
 ## 6. Edge cases and outcomes
 
 | # | Signature / situation | Outcome |
 |---|---|---|
-| E1 | `Get()` with a body that uses `db` | works; `db` unused in the copy is allowed |
+| E1 | `Get()` with a body that uses `db` | works; `db` is a closure local |
 | E2 | `Get(id int64)` using `db` | works; scope + path param |
 | E3 | `Post(in NoteForm)` using `db` | works; scope + form; 422 on invalid form |
 | E4 | `Get(db *data.Scope, id int64)` | **error**: do not declare the scope; the generator adds it |
-| E5 | `Get(a, b *data.Scope)` | **error**: at most one scope, and it is not declared |
+| E5 | `Get(a, b *data.Scope)` | **error**: same rule, reported once for the first such param |
 | E6 | `Get(db data.Scope)` | **error**: same rule, the message names the pointer form |
-| E7 | body writes `db.Table[Note]()` | works: the copy declares `db` |
-| E8 | `Get(db *otherpkg.Scope)` | **error**: `db` is reserved and not a parameter name |
+| E7 | body writes `db.Table[Note]()` | works: the closure declares `db` |
+| E8 | `Get(scope *otherpkg.Scope, id int64)` | **error**: a scope-like param is not supported; `db` is the reserved name |
 | E9 | route file `[db].go`, or a path param named `db` | **error**: `db` is reserved for the request scope |
 | E10 | route `[id].go`, `Get(id string)` | works; path param types stay `string`/`int`/`int64` |
-| E11 | `Get(_ int64)` or an unnamed param | path params are matched by name, so the file must name them |
-| E12 | two handlers in one file | both copies take `db`; each adapter has its own `scope :=` |
-| E13 | app where no route reads data | still `Register(r, store)`, `store` still required |
+| E11 | `Get(_ int64)` or an unnamed param | **error**: path params are matched by name, so the file must name them |
+| E12 | two handlers in one file | each adapter has its own `db :=` line |
+| E13 | app where no route reads data | still `Register(r, appDB)`, `appDB` still required |
 | E14 | `Register(r, nil)` | **panic at boot**, naming the first route bound (per `0007`) |
 | E15 | handler also needs `*core.Context` | not in this slice; that route stays on explicit `router` registration |
 | E16 | `DELETE` handler | unchanged: must return `core.Response` or set `//cozy:view` |
 | E17 | returns `(NoteView, error)` | unchanged: the error goes through `c.Error` |
 | E18 | two input-like params | **error**: at most one input param |
-| E19 | authored file missing `//go:build cozygen` | **error**: two files declare the same function; the scanner checks and names the file |
-| E20 | nested route dir (`routes/notes/[id]/edit.go`) | same rules; each package gets its own `zz_gen.go` |
+| E19 | authored file missing `//go:build cozygen` | **error**: the file would compile and fail on undefined `db`; the scanner names the file |
+| E20 | nested route dir (`routes/notes/[id]/edit.go`) | same rules; the route path comes from the directory, not from a package |
 | E21 | request cancelled mid-handler | the data error reaches `c.Error`; no change |
-| E22 | `scope` copy used inside `db.Tx(...)` | supported; do not build a second scope inside the tx |
-| E23 | parallel requests | one scope each; no shared state in the glue |
+| E22 | `db.Tx(...)` inside a handler | supported; do not build a second scope inside the tx |
+| E23 | parallel requests | one scope each; nothing in the glue is shared |
 | E24 | regenerate twice | byte-identical output (golden test) |
-| E25 | route dir with no data route | copy still takes `db`, adapter still builds `scope` (uniform glue) |
-| E26 | copy's `db` unused | fine for the compiler; `go vet` does not flag unused params |
-| E27 | file has a package-level `var db` | the copy's parameter shadows it inside the handler; documented, not an error |
+| E25 | route dir with no data route | the closure still declares `db` and `_ = db` (uniform glue) |
+| E26 | `db` unused in the body | `_ = db` keeps the closure compiling with no warning |
+| E27 | route file has a package-level `var db` | the closure's `db` shadows it inside the body; documented, not an error |
 | E28 | body declares its own `db` | **error** in generated code; `db` is reserved |
-| E29 | file imports a package only the copied body uses | the import is copied; unused imports are pruned |
-| E30 | file imports a package the copy does not use | pruned from the copy, so the copy compiles |
-| E31 | `zz_gen.go` exists and the authored file is untagged | **error** E19 above, reported once for the file |
-| E32 | handler written before generation runs | `gopls` reports `db` undefined; no build error, since the file is excluded |
-| E33 | `gofmt`/`go vet` over the route dir | checks the generated copy, not the authored file |
-| E34 | generated copy is missing (fresh clone) | route package fails to compile until generation runs; `cozy dev` and CI generate first |
+| E29 | body names a type declared in the route package (`NoteView`) | see section 13; the type must be reachable from `gen/` |
+| E30 | body names a package (`data`, `core`, a model package) | its import is copied to `gen/`, pruned to the identifiers the bodies use |
+| E31 | two route files in one dir declare the same verb | **error**: duplicate handler (unchanged) |
+| E32 | handler written before generation runs | `gopls` reports `db` undefined; not a build error, the file is excluded |
+| E33 | `gofmt`/`go vet` over the repo | sees `gen/`, not the route files (unchanged from before this slice) |
+| E34 | generated glue missing (fresh clone) | the app fails to build until generation runs; `cozy dev` and CI generate first |
 
-Rev 4 flips E4–E6, E8 and E9. Rev 2 made the scope the first parameter and
-treated a missing or misordered one as an error. This rev makes a declared scope
-an error instead. The old "position 1 is reserved for `*core.Context`" rule is
-superseded: injected values are names the generator declares, so no position is
-reserved.
+Rev 2 made the scope the first parameter and treated a missing or misordered one
+as an error. Rev 5 makes a declared scope an error instead, because the scope is
+no longer a parameter. The old "position 1 is reserved for `*core.Context`" rule
+is superseded: injected values are names the generator declares.
 
 ## 7. Error messages
 
 Follow the existing `routegen: <file>: <func>: …` shape:
 
-- `routegen: routes/about.go: Get: do not declare the scope; the generator adds db *data.Scope`
+- `routegen: routes/about.go: Get: do not declare the scope; the generator adds db`
 - `routegen: routes/notes/index.go: Post: scope parameter type must be *data.Scope, got data.Scope`
 - `routegen: routes/[db].go: path parameter "db" is reserved for the request scope`
 - `routegen: routes/notes/index.go: Post: at most one input param is supported, got 2`
 - `routegen: routes/notes/[id].go: route files are generator input; add the //go:build cozygen tag`
+- `routegen: routes/notes/[id].go: Get: body declares db; that name is reserved for the request scope`
 
 ## 8. Generation lifecycle
 
-Order for one route package:
+Order:
 
-1. Scan the authored files (`//go:build cozygen`, never compiled).
-2. Write `routes/<dir>/zz_gen.go`: one function per handler, same name, same
-   body, `db *data.Scope` prepended.
-3. Write `gen/routes_gen.go`: `Register(r, store)` calling each copy with
-   `scope` first.
-4. Build. Only steps 2 and 3 make the app compilable.
+1. Scan the authored route files (`//go:build cozygen`, never compiled).
+2. Write `gen/routes_gen.go`: `Register(r, appDB)`, one adapter per route with the
+   body inlined and `db` declared in the closure.
+3. Build.
 
-So generation is one step before build, which is what the custom compile step
-does anyway. Step 2 existing before the route package compiles is not an extra
-constraint; it is the same ordering constraint as step 3, which every generator
-has. Rev 3 listed it as a cost of the generated variant; that was wrong once the
-buildability requirement is dropped (this section).
+Route packages are never compiled, so nothing imports them and no generated file
+lands in the route tree. The only ordering constraint is generate-then-build,
+which the custom compile step provides. Rev 3 listed the generated package
+existing before build as a cost; it is the same single step here.
 
-`zz_gen.go` is a normal build file (no build tag) and can stay gitignored.
-`cozy dev` regenerates on change; CI runs the same generate step before
-`go build`/`go test`. A plain `go test ./...` on a fresh clone does not
-regenerate, so the generate step is part of every gate.
+`gen/` stays gitignored. `cozy dev` regenerates on change; CI runs the same
+generate step before `go build` and `go test`. A plain `go test ./...` on a fresh
+clone does not regenerate.
 
 **Assumption withdrawn (rev 3).** Rev 2 required route files to build with plain
 `go build`. The human does not require that, and a compile step is expected. So
@@ -271,13 +261,12 @@ this slice and after it.
   framework type back in every handler, which is what this removes.
 - **Scope optional, found by type in any position** (rev 1). Rejected: import
   resolution, a position rule, and six error cases to allow omitting one word.
-- **Author writes the parameter** (rev 2, section 14 variant A). Rejected in
-  rev 4: the author maintains a signature the generator also depends on, for no
-  gain in a framework whose route files are not compiled anyway.
-- **Generator inlines the body into the adapter closure** (section 14 variant C).
-  Rejected: the handler's own types (`NoteView`, `NoteForm`, models declared in
-  the route package) would no longer resolve, so every such type would have to
-  move to a compiled package first.
+- **Author writes the parameter** (rev 2, section 14 variant A). Rejected: the
+  author maintains a signature the generator also depends on, for no gain in a
+  framework whose route files are not compiled anyway.
+- **Generated copy per route directory** (rev 4, section 14 variant B).
+  Superseded: it writes files into the route tree and keeps a second copy of every
+  body, and it buys nothing the inline form does not have.
 - **`app.Config.RoutesDB`.** Acceptable now that compatibility is free, but the
   closure is one line; kept out until it repeats.
 - **`Register(r, func(context.Context) *data.Scope)`.** Rejected: one obvious
@@ -298,81 +287,72 @@ this slice and after it.
 
 ## 11. Test plan
 
-1. **Scanner table tests.** One case per row the scanner can see (E4–E6, E9, E11,
-   E18, E19): expected error text.
-2. **Emitter tests.** Golden output for: route with no params, scope + path,
-   scope + form, no-data route, nil-store panic branch, import pruning, the
-   per-dir `zz_gen.go` copy, and `Register(r, store)`.
-3. **Determinism.** Emit twice, compare bytes (E24).
-4. **Integration.** Migrate `examples/notes_app`: tag the route files, drop the
-   `db` params, generate both steps, boot with
-   `Routes: func(r *router.Router) { cozygen.Register(r, notesDB) }`, keep the
-   existing index/show/404/CSRF/create-delete tests green.
+1. **Scanner table tests.** One case per row the scanner can see (E4–E6, E8, E9,
+   E11, E18, E19, E28): expected error text.
+2. **Emitter tests.** Golden output for: no-param route, path param, form input,
+   no-data route, `(V, error)`, `core.Response`, nil-handle panic branch, import
+   pruning, and the inlined body with `db`.
+3. **Body fidelity.** The inlined body keeps comments and statement order; a
+   second run changes no bytes (E24).
+4. **Real compile.** A temp module with `replace` to this repo: write route files,
+   generate, then `go build`, so the emitted glue is checked by the compiler and
+   not only as text. Not a committed test until the generate step is wired.
 5. **Repo gates.** Generate, then `go build ./...`, `go vet ./...`, `gofmt -l`,
    `go test ./...`.
 
+`examples/notes_app` moves onto this path after its route stubs hold real bodies
+(`HomeView`/`NoteForm` are not defined yet). Until then its handlers stay in
+`store.go` and the app keeps its tests.
+
 ## 12. Migration and compatibility
 
-- Generated `Register` changes signature: `Register(r)` → `Register(r, *data.DB)`.
-  Only generated call sites exist.
-- Every route handler loses any declared scope param and gains a generated copy.
-  There are three route dirs today (two sketches, one in `examples/notes_app`)
-  plus testdata.
-- `examples/app` stays out of scope; it does not build.
+- Generated `Register` changes signature: `Register(r)` →
+  `Register(r, *data.DB)`. Only generated call sites exist.
+- Every route handler loses any declared scope param and stops importing `data`
+  for it.
+- Three route dirs today (two sketches, one in `examples/notes_app`) plus
+  testdata. None of them is generated yet.
 
 ## 13. Open questions for review
 
-1. **Per-model accessors.** `db.Notes.All()` versus `db.Table[Note]().All()`.
-   Achievable without touching the data package: generate one type per app,
-   `type DB struct { *data.Scope; Notes *data.ScopedTable[Note]; ... }`, built per
-   request from `scope`, and let `db` in the copy have that type. Rev 4 makes
-   this cheap: `db` is a generated local, so its type is a generator choice, and
-   no authored file changes when it changes. Cost is two ways to reach a table
-   and app code generated before the route packages compile (already true for
-   step 2). Not in this slice.
-2. **Miss shape.** `FindOrFail` returns `(Note, error)`. A panic-on-miss form
+1. **Where do view and form types live?** The inlined body runs in `gen/`, so a
+   type it names must be importable from there. A model type (`Note`) is in the
+   app package and imports fine. `NoteView`/`NoteForm` declared beside the handler
+   in the route package would not. Two ways out: (a) declare view and form types
+   in a compiled package the app owns (for example the app package or a `views`
+   Go package), and let route files import them; (b) generate one package per
+   route dir so the route file's other declarations can be copied with it. (a)
+   matches "views are data shapes, not route logic"; (b) keeps one file per route
+   dir. Unresolved; blocks nothing in the emitter except the import set (E30).
+2. **Per-model accessors.** `db.Notes.All()` versus `db.Table[Note]().All()`.
+   Cheap to add: `db` is a generated local, so its type is a generator choice and
+   no authored file changes. Cost: two ways to reach a table. Not in this slice.
+3. **Miss shape.** `FindOrFail` returns `(Note, error)`. A panic-on-miss form
    shortens the call site but turns a 404 into a panic. This doc keeps
    `(M, error)`, which the adapter already turns into a 404.
 
-## 14. Resolved fork: who writes the `db` parameter
+## 14. Fork history: who writes the `db` value
 
-**Resolution (2026-12-10): variant B.** The author writes no scope parameter. The
-generator writes a copy of each handler into `routes/<dir>/zz_gen.go` with
-`db *data.Scope` prepended, and the authored file carries `//go:build cozygen`
-so the two do not collide.
+**Resolution (2026-12-10, human sign-off): the generator inlines the body and
+declares `db` in the adapter closure.** Rev 5. The author writes no scope
+parameter, no generated file lands in the route tree, and the body is copied
+nowhere: it is re-emitted once, inside the closure that serves it.
 
-The three variants, with the reasoning kept:
+**A. The author writes the parameter** (rev 2): `func Get(db *data.Scope, id int64)`.
+The file compiles and the editor completes `db.`. Rejected: the author maintains a
+signature the generator also depends on, in files that are not compiled anyway.
 
-**A. The author writes it** (rev 2 rule): `func Get(db *data.Scope, id int64)`.
-The file compiles, the editor completes `db.`, and the signature is correct
-before any generation runs. Rejected: the author maintains a signature the
-generator depends on, in a framework where route files are not compiled anyway.
+**B. The generator writes a copy in the route package** (`zz_gen.go`, rev 4).
+Written into the route tree, same body text twice, and the copy has to be
+gitignored or committed. Rejected: it buys nothing over the inline form. Rev 4
+recorded this as the decision by mistake; the human's sign-off was for the
+inlined shape in section 1.
 
-**B. The generator writes a copy in the route package** (chosen). Parameter list
-generated, body copied unchanged, same package, so `NoteView`, models and the
-file's own imports keep resolving with no extra rule.
-
-**C. The generator inlines the body into the adapter closure in `gen/`.** `db`
-becomes a local in `gen/routes_gen.go` and no route package is ever compiled.
-Rejected: the closure lives in another package, so every type the body names
-must be importable from there. `NoteView`/`NoteForm` declared beside the handler
-would stop resolving, which forces a second convention change (move view and
-form types into a compiled package) to save one generated file per directory.
-
-What B costs, after the rev 3 corrections:
-
-- The authored file is not type-checked, so `gopls` reports `db` undefined
-  (E32). Accepted: standard `gopls` does not work on route files either way.
-- Generation must run before build and before `go test` in that package. This is
-  the same ordering every generator has and the compile step already provides
-  (section 8). Rev 3 listed this as a cost; it is not one.
-- Stack traces point at `zz_gen.go`. Normal for codegen; debugging a handler
-  means reading the generated copy.
-- The route dir becomes half hand-written, half generated. `zz_gen.go` can be
-  gitignored.
+**C. The generator inlines the body** (chosen). `db` is a closure local, so the
+handler keeps its own `return` statements and needs no wrapper function. The cost
+is section 13.1: a type declared in the route file is not importable from `gen/`.
 
 Rev 3 asked what "the authored file is not compiled" means. It means only that
 `go build` never sees the file (the build tag excludes it), because the file is
-generator input. It is not an error and not a broken build: the generated copy
-is what compiles. The custom compile step was already decided, so this is the
-normal path and not a compromise.
+generator input. It is not an error. The custom compile step was already decided,
+so this is the normal path and not a compromise.
