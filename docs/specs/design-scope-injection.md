@@ -306,7 +306,7 @@ this slice and after it.
 3. **Determinism.** Emit twice, compare bytes (E24).
 4. **Integration.** Migrate `examples/notes_app`: tag the route files, drop the
    `db` params, generate both steps, boot with
-   `Routes: func(r *router.Router) { cozygen.Register(r, db) }`, keep the
+   `Routes: func(r *router.Router) { cozygen.Register(r, notesDB) }`, keep the
    existing index/show/404/CSRF/create-delete tests green.
 5. **Repo gates.** Generate, then `go build ./...`, `go vet ./...`, `gofmt -l`,
    `go test ./...`.
