@@ -34,8 +34,8 @@ The fork was opened in ADR 0024 and closed on 2026-12-10: the scope is an
 
 **Must**
 
-- R1. A route handler can declare a `*data.Scope` parameter and receive a scope
-  bound to that request's context.
+- R1. Every route handler's first parameter is `db *data.Scope`, and it receives a
+  scope bound to that request's context.
 - R2. No ambient or global request state. Every data call in a generated handler
   carries the request context.
 - R3. The scanner classifies each parameter by a single, documented rule, and
@@ -49,8 +49,8 @@ The fork was opened in ADR 0024 and closed on 2026-12-10: the scope is an
 
 **Should**
 
-- R7. A handler that takes no scope stays exactly as it is today, so the change is
-  additive for every existing generated file.
+- R7. A handler that needs no data keeps the same shape and ignores `db`, so there
+  is one signature shape to read and one thing to remember.
 - R8. The dry-run table (`cozy routes`) shows which routes receive a scope.
 
 **Won't (this slice)**
@@ -94,11 +94,17 @@ implementation lands on the same branch in small commits, and one PR merges to
 trunk. Docs first, code second, so the edge cases are agreed before the emitter
 is rewritten.
 
-## 7. Open questions for review
+## 7. Decisions taken in review (2026-12-10)
 
-- Does the scope parameter get an ordered position (for example "always first"),
-  or is it free? Design doc proposes free.
-- Should `Register` keep one signature even when no route uses a scope? Design doc
-  proposes yes (uniform call site).
-- Should the scanner also accept a scope passed by value (`data.Scope`)? Design
-  doc proposes reject.
+- Position: **always first**, mandatory in every handler. Free position is dropped.
+- One `Register` signature even when no route reads data: `Register(r, *data.DB)`.
+- A scope passed by value (`data.Scope`) is rejected.
+- Backward compatibility is not a goal while the framework is internal, so a
+  signature change is free when it makes the shape simpler. The generator does
+  not rewrite hand-written source (reason in the design doc, section 9).
+
+## 8. Open questions for review
+
+- Per-model accessors (`db.Notes.All()`) on top of `db.Table[Note]()`: build them
+  or not?
+- `FindOrFail` returns `(Note, error)`. Keep it, or add a panic-on-miss form?
