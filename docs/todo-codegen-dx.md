@@ -1,6 +1,6 @@
 ﻿# TODO — Bridge current framework (A) to convention DX (B)
 
-Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (firm, 2026-12-03). Target sketch: `examples/app/` (rough; not authoritative). Current reality: explicit wiring in `app/`, `core/`, `router/`, `data/`, `views/`, `form/`, `flash/`, `cmd/cozy/`.
+Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (firm, 2026-12-03). Scope-injection slice: `docs/specs/prd-scope-injection.md` + `docs/specs/design-scope-injection.md`. Target sketch: `examples/app/` (rough; not authoritative). Current reality: explicit wiring in `app/`, `core/`, `router/`, `data/`, `views/`, `form/`, `flash/`, `cmd/cozy/`.
 
 ## A (current) -> B (target)
 
@@ -32,7 +32,7 @@ Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (
 - [x] Path param extraction + type coercion from `c.Param` (`int64/int/string`); invalid path value -> `core.NotFound`. 
 - [x] Form binding: one input param -> `form.Bind[T](c)`; handler receives `.Value`; view results render 422 when the form is invalid.
 - [x] Return handling: `View`/`(View,error)` auto-render; `core.Response`/`(Response,error)` passthrough; errors via `c.Error`. (Typed Redirect deferred; redirect = `core.Response`.)
-- [ ] Define request-scope injection for handlers that need context/services (db/flash/session/current user) without magic globals; prefer explicit generated wiring. (`data.Scope` primitive done; injection fork open.)
+- [x] Define request-scope injection for handlers that need context/services (db/flash/session/current user) without magic globals; prefer explicit generated wiring. Decided 2026-12-10: one injected `*data.Scope` param, no ambient state (see ADR 0024). Emitter support still open.
 - [ ] Create-handler "redirect on success / re-render on invalid" in one signature (needs ctx-free render value or result union; see ADR note).
 - [ ] Keep explicit router registration as escape hatch (coexistence decision per ADR 0024).
 
@@ -44,7 +44,7 @@ Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (
 
 ## 5. Data ergonomic layer (generated, request/app-scoped)
 - [x] Primitive: `data.Scope` (`db.With(ctx)`) binds the request context once; `ScopedTable[M]`/`ScopedQuery[M]` mirror the ctx-taking API without a `ctx` arg (`FindOrFail`, `All`, `Create`, `Save`, `DeleteBy`, `Exists`, `Page`, ...). Tests cover CRUD, Tx, and ctx cancellation. (`data/scope.go`, 2026-12-03)
-- [ ] Decide how a route handler obtains its `*data.Scope` (injection fork, ADR 0024 Implementation notes): explicit injected handler param vs. app-owned global using `context.Background()`.
+- [x] Decide how a route handler obtains its `*data.Scope` (ADR 0024 Implementation notes): explicit injected handler param (`func Get(db *data.Scope, id int64)`), generated `Register(r, db)` builds it per request; app-owned global rejected. (2026-12-10)
 - [ ] Generate typed table accessors from model/DB declarations (`db.Notes` plural PascalCase) that capture the scope (no `ctx` arg in ergonomic methods).
 - [x] Core convenience methods over `data.Table[M]` (context-based): `Find`, `FindOrFail` (404 on miss), `FindBy`, `First`, `Last`, `Exists`, `Save` (insert when PK zero else update), `DeleteBy`. (`data/convenience.go`, 2026-12-03)
 - [x] Implement default request-scoped methods via `data.Scope` + `ScopedTable`/`ScopedQuery`: `All`, `First`, `Last`, `Find`, `FindOrFail`, `FindBy`, `Count`, `Exists`, `Where/OrderBy/Limit/Offset/With` passthrough, `Create`, `Update`, `Save`, `Delete`, `DeleteBy`, `Page`.

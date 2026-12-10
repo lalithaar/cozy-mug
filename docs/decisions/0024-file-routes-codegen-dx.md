@@ -54,7 +54,10 @@ Closes the gap between the current explicit-wiring API and the Rails-like, conve
 - Exact handler signature/return adaptation rules (error returns, ctx access, JSON responses).
 - Generated package/layout for `_dev/` and how it integrates with `main`/`go build`.
 - `Save`/`FindBy`/`Exists` exact semantics and type of `id`/column args.
-- How request scope is constructed and passed (and interaction with transactions).
+- ~~How request scope is constructed and passed (and interaction with transactions).~~
+  Resolved 2026-12-10: per-request injected `*data.Scope` built by the generated
+  adapter from `db.With(c.R.Context())`; transactions stay `scope.Tx(fn)` inside
+  a handler (no cross-handler scope reuse).
 - Whether file-based routing coexists with explicit `router.Router` registration (escape hatch).
 - Name of the typed view index (`views.NotesShow` vs other).
 
@@ -77,6 +80,15 @@ Closes the gap between the current explicit-wiring API and the Rails-like, conve
   (b) an app-owned global `*data.Scope` built with `context.Background()` that
   drops request cancellation/deadline propagation. Recommend (a); pending human
   call because it sets handler signatures framework-wide.
+  **Resolved 2026-12-10 (human sign-off): injected parameter (a).** No ambient
+  state. Shape: a handler may declare one param typed `*data.Scope` (convention
+  name `db`); the scanner recognises it by type (a path param is matched by name,
+  a form input is the remaining param), and the generated adapter builds
+  `scope := db.With(c.R.Context())` per request and passes it. That makes the
+  generated entry point `func Register(r *router.Router, db *data.DB)`, so the
+  app owns the handle (`app.Run`'s `OnDB` gives it out). Option (b) is rejected,
+  not deferred: it would silently drop request cancellation and allow one
+  request's scope to be reused by another.
 - **Handler contract v1** (locked 2026-12-03): path params typed `string/int/int64`
   first, then at most one input param of a local named type bound via `form.Bind`
   (handler receives `.Value`; a view result re-renders as 422 when the form is
