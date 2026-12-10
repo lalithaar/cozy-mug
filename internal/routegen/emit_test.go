@@ -18,7 +18,7 @@ func scanDir(t *testing.T) []Route {
 	}
 	return NoteIndexView{Notes: notes}
 }`))
-	write(t, root, "notes/[id].go", tagged("notes", `func Get(id int64) NoteView {
+	write(t, root, "notes/id.go", tagged("notes", `func Get(id int64) NoteView {
 	n, err := db.Table[Note]().FindOrFail(id)
 	if err != nil {
 		return NoteView{Err: err}
@@ -241,7 +241,7 @@ func Get() NoteView { return NoteView{} }
 
 func TestEmitDeleteViewNeedsDirective(t *testing.T) {
 	root := t.TempDir()
-	write(t, root, "[id].go", tagged("routes", `func Delete(id int64) NoteView { return NoteView{} }`))
+	write(t, root, "id.go", tagged("routes", `func Delete(id int64) NoteView { return NoteView{} }`))
 	routes, err := Scan(root)
 	if err != nil {
 		t.Fatal(err)
@@ -285,7 +285,7 @@ import a "example.com/app/x"
 
 func Get() V { _ = a.X; return V{} }
 `)
-	write(t, root, "[id].go", `//go:build cozygen
+	write(t, root, "id.go", `//go:build cozygen
 
 package routes
 

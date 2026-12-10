@@ -191,32 +191,29 @@ func packageForDir(relDir string) string {
 }
 
 // patternFor maps a route file to a URL pattern plus its path params.
+//
+// index.go is the collection at its directory. Any other file is a member: its
+// name is the path param, so notes/id.go serves /notes/{id}. Directory segments
+// are always literal, because a bracketed name cannot appear in an import path.
 func patternFor(relDir, fileName string) (string, []Param, error) {
 	var segs []string
 	var params []Param
 	if relDir != "" {
 		for _, s := range strings.Split(relDir, "/") {
-			if p, ok := bracketed(s); ok {
-				segs = append(segs, "{"+p+"}")
-				params = append(params, Param{Name: p})
-				continue
+			if _, ok := bracketed(s); ok {
+				return "", nil, fmt.Errorf("directory %q: a bracketed name cannot be an import path; name it %q and put the param in a member file", s, strings.Trim(s, "[]"))
 			}
 			segs = append(segs, s)
 		}
 	}
 
-	switch {
-	case fileName == "index.go":
-		// collection: pattern is the directory itself
-	case strings.HasPrefix(fileName, "[") && strings.HasSuffix(fileName, "].go"):
-		name := strings.TrimSuffix(strings.TrimPrefix(fileName, "["), "].go")
+	if fileName != "index.go" {
+		name := strings.TrimSuffix(fileName, ".go")
 		if !isIdent(name) {
-			return "", nil, fmt.Errorf("invalid path parameter name %q in %q", name, fileName)
+			return "", nil, fmt.Errorf("invalid route file %q (use index.go, or a file named after its path param)", fileName)
 		}
 		segs = append(segs, "{"+name+"}")
 		params = append(params, Param{Name: name})
-	default:
-		return "", nil, fmt.Errorf("unsupported route file %q (use index.go or [param].go)", fileName)
 	}
 
 	if len(segs) == 0 {

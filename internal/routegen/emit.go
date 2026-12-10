@@ -506,7 +506,7 @@ func templateName(r Route, h Handler, relDir string) (string, error) {
 	if h.View != "" {
 		return h.View, nil
 	}
-	member := strings.HasPrefix(path.Base(r.File), "[")
+	member := path.Base(r.File) != "index.go"
 	var action string
 	switch h.Method {
 	case "GET", "POST":
@@ -519,30 +519,14 @@ func templateName(r Route, h Handler, relDir string) (string, error) {
 	default:
 		return "", fmt.Errorf("routegen: %s %s: no template convention for %s (set //cozy:view)", r.File, h.Func, h.Method)
 	}
-	dir := templateDir(relDir)
-	if dir == "" {
+	if relDir == "" {
 		return action, nil
 	}
-	return dir + "/" + action, nil
+	return relDir + "/" + action, nil
 }
 
 // templateDir maps a route dir to a template dir, using param names for
 // bracketed segments ([id] -> id).
-func templateDir(relDir string) string {
-	if relDir == "" {
-		return ""
-	}
-	var segs []string
-	for _, s := range strings.Split(relDir, "/") {
-		if name, ok := bracketed(s); ok {
-			segs = append(segs, name)
-			continue
-		}
-		segs = append(segs, s)
-	}
-	return strings.Join(segs, "/")
-}
-
 func methodFunc(method string) string {
 	switch method {
 	case "GET":

@@ -207,8 +207,8 @@ that declares its own `db` (E28).
 | E6 | `Get(db data.Scope)` | **error**: same rule, the message names the pointer form |
 | E7 | body writes `db.Table[Note]()` | works: the closure declares `db` |
 | E8 | `Get(scope *otherpkg.Scope, id int64)` | **error**: a scope-like param is not supported; `db` is the reserved name |
-| E9 | route file `[db].go`, or a path param named `db` | **error**: `db` is reserved for the request scope |
-| E10 | route `[id].go`, `Get(id string)` | works; path param types stay `string`/`int`/`int64` |
+| E9 | member file `db.go`, or a path param named `db` | **error**: `db` is reserved for the request scope |
+| E10 | member file `id.go`, `Get(id string)` | works; path param types stay `string`/`int`/`int64` |
 | E11 | `Get(_ int64)` or an unnamed param | **error**: path params are matched by name, so the file must name them |
 | E12 | two handlers in one file | each adapter has its own `db :=` line |
 | E13 | app where no route reads data | still `Register(r, appDB)`, `appDB` still required |
@@ -218,7 +218,7 @@ that declares its own `db` (E28).
 | E17 | returns `(NoteView, error)` | unchanged: the error goes through `c.Error` |
 | E18 | two input-like params | **error**: at most one input param |
 | E19 | handler file missing `//go:build cozygen` | **error**: the scanner names the file. A file with no verb handler (view and form types) needs no tag and is compiled normally. |
-| E20 | nested route dir (`routes/notes/[id]/edit.go`) | same rules; the route path comes from the directory, not from a package |
+| E20 | nested dir (`routes/notes/edit/index.go`) | works; directory segments are literal, so `/notes/edit`. A param comes only from a member file, so `/notes/{id}/comments` is not expressible yet. |
 | E21 | request cancelled mid-handler | the data error reaches `c.Error`; no change |
 | E22 | `db.Tx(...)` inside a handler | supported; do not build a second scope inside the tx |
 | E23 | parallel requests | one scope each; nothing in the glue is shared |
@@ -233,7 +233,7 @@ that declares its own `db` (E28).
 | E32 | handler written before generation runs | `gopls` reports `db` undefined; not a build error, the file is excluded |
 | E33 | `gofmt`/`go vet` over the repo | sees `gen/`, not the route files (unchanged from before this slice) |
 | E34 | generated glue missing (fresh clone) | the app fails to build until generation runs; `cozy dev` and CI generate first |
-| E35 | route file `[id].go`, or dir `[id]/` | **blocked**: Go rejects a bracketed name in any compiled path, so that directory cannot be a package (13.2) |
+| E35 | file `[id].go`, or dir `[id]/` | **error**: a bracketed name cannot be an import path; rename it to `id.go`. Bracket names are no longer supported. |
 | E36 | view or form types sit in the tagged file | **error** in generated code: `undefined: NoteView`. They belong in an untagged file in the same directory. |
 
 Rev 2 made the scope the first parameter and treated a missing or misordered one
@@ -354,14 +354,17 @@ this slice and after it.
    handler is not generator input, so the scanner skips it and it compiles
    normally. A type may also come from the app package, if the route file imports
    it; the generated file copies that import.
-2. **Bracketed paths cannot compile.** Go rejects `[id].go` as an input file name
-   ("invalid input file name") and `routes/notes/[id]` as an import path
-   ("invalid char '['"). So a member route written as `[id].go`, or as a `[id]/`
-   directory, cannot hold a compiled package, which is now required. This blocks
-   the member-route convention and needs a new name shape. Options: any non-index
-   file is a member whose name is the path param (`routes/notes/id.go` ->
-   `/notes/{id}`), or an underscore marker (`routes/notes/_id.go`), which the go
-   tool ignores anyway. Not decided; the emitter does not care which name wins.
+2. **Member routes are named after their param.** Resolved in rev 6 after Go
+   rejected brackets: `[id].go` fails as an input file name and `[id]/` fails as
+   an import path, and the route directory now has to compile. So `index.go` is
+   the collection and any other file is a member whose name is the path param:
+   `routes/notes/id.go` serves `/notes/{id}`. A trailing or leading marker was
+   rejected: `_id.go` is ignored by the go tool and reads as a leftover, and the
+   plain name already carries the param.
+
+   Consequence: a param can only come from a member file, because a directory
+   segment is always literal. `/notes/{id}/comments` is therefore not expressible
+   yet; it needs its own convention. Nothing in the framework needs it today.
 2. **Per-model accessors.** `db.Notes.All()` versus `db.Table[Note]().All()`.
    Cheap to add: `db` is a generated local, so its type is a generator choice and
    no authored file changes. Cost: two ways to reach a table. Not in this slice.

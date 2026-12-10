@@ -136,3 +136,12 @@ Closes the gap between the current explicit-wiring API and the Rails-like, conve
   as an input file name and `[id]/` as an import path, so brackets cannot appear in
   any path that compiles. Member-route naming needs a new shape; design doc 13.2
   lists the options and nothing is decided.
+- **Member route files are named after their param** (2026-12-10, built;
+  supersedes `[id].go`). Go rejects a bracketed file name ("invalid input file
+  name") and a bracketed directory ("invalid char '['" in the import path), and
+  the adapter now lives in the route directory, so that directory must compile.
+  Rule: `index.go` is the collection at its directory; any other file is a member
+  whose name is the path param, so `routes/notes/id.go` serves `/notes/{id}`.
+  Directory segments stay literal, so a param comes only from a member file and
+  `/notes/{id}/comments` has no shape yet. Rejected: `_id.go` (the go tool ignores
+  leading-underscore files, and a marker adds nothing the name does not say).

@@ -108,10 +108,11 @@ compiles them and never reports them.
 - **Type reachability.** A type declared in a tagged file is never compiled, so
   `NoteView` would be undefined in the generated adapter. View and form types live
   in an untagged file in the same directory (design doc 13.1).
-- **Bracketed names cannot compile.** Go rejects `[id].go` as a file name and
-  `[id]/` as an import path, so member routes cannot use brackets once their
-  directory is a package. Not decided; design doc 13.2 lists the options. No
-  member route ships in this slice.
+- **Naming change.** Member routes moved from `[id].go` to `id.go`, because Go
+  rejects a bracketed file name or directory in any path that compiles. Apps that
+  used the bracket name must rename the file.
+- **No nested param.** A directory segment is always literal, so
+  `/notes/{id}/comments` has no shape yet. Not needed today.
 
 ## 6. Rollout
 
@@ -127,6 +128,9 @@ is rewritten.
   the body appears once, inside the adapter closure. Superseded: rev 1–2 (author
   writes `db *data.Scope` first) and rev 4 (generated copy per route dir, which I
   recorded by mistake). Reasoning is kept in the design doc, sections 9 and 14.
+- Member route files are named after the param (`id.go` serves `/notes/{id}`), and
+  `index.go` is the collection. Brackets are gone: Go rejects them in any compiled
+  path. Design doc 13.2.
 - One `Register` signature even when no route reads data:
   `Register(r *router.Router, appDB *data.DB)`, and it panics at boot on a nil
   handle.
