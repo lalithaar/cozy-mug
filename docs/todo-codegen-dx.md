@@ -1,6 +1,6 @@
 ﻿# TODO — Bridge current framework (A) to convention DX (B)
 
-Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (firm, 2026-12-03). Scope-injection slice: `docs/specs/prd-scope-injection.md` + `docs/specs/design-scope-injection.md`. Target sketch: `examples/app/` (rough; not authoritative). Current reality: explicit wiring in `app/`, `core/`, `router/`, `data/`, `views/`, `form/`, `flash/`, `cmd/cozy/`.
+Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (firm, 2026-12-03). Scope-injection slice: `docs/specs/20261210-prd-scope-injection.md` + `docs/specs/20261210-design-scope-injection.md`. Target sketch: `examples/app/` (rough; not authoritative). Current reality: explicit wiring in `app/`, `core/`, `router/`, `data/`, `views/`, `form/`, `flash/`, `cmd/cozy/`.
 
 ## A (current) -> B (target)
 

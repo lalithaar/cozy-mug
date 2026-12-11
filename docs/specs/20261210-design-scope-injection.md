@@ -2,7 +2,7 @@
 
 - Status: draft, for review before implementation
 - Date: 2026-12-10 (rev 6: per-directory generated files; built)
-- Related: ADR 0024, `docs/specs/prd-scope-injection.md`
+- Related: ADR 0024, `docs/specs/20261210-prd-scope-injection.md`
 - Code today: `internal/routegen/routegen.go` (scanner), `internal/routegen/emit.go`
   (emitter), `data/scope.go`, `cmd/cozy/routes.go`
 

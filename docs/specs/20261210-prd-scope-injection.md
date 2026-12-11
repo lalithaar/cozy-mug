@@ -2,7 +2,7 @@
 
 - Status: draft, for review before implementation
 - Date: 2026-12-10 (rev 6: per-directory generated files; built)
-- Related: `docs/decisions/0024-file-routes-codegen-dx.md`, `docs/specs/design-scope-injection.md`
+- Related: `docs/decisions/0024-file-routes-codegen-dx.md`, `docs/specs/20261210-design-scope-injection.md`
 - Tracking: `docs/todo-codegen-dx.md` items 3 and 5
 
 ## 1. Problem
