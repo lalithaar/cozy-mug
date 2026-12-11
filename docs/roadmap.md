@@ -30,7 +30,7 @@ The nucleus, for the record; **no adoption promise** (module path is still the
   exposes an `http.Handler`.
 - [x] **Project layout / scaffolding** (`gap` 1, `0009`) — conventional dirs
   (`main.go`, `handlers/`, `views/`, `static/`). Canonical example app lives at
-  `examples/app`; `cozy new` scaffolds from embedded templates (`minimal`,
+  `examples/notes_app`; `cozy new` scaffolds from embedded templates (`minimal`,
   `example`, `auth`).
 - [x] **Data access rework** (`gap` 8–9, `0016`, supersedes `0012`) —
   model-first: one struct derives schema + queries (generated tokens) + CRUD

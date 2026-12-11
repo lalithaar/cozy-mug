@@ -1,6 +1,6 @@
 ﻿# TODO — Bridge current framework (A) to convention DX (B)
 
-Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (firm, 2026-12-03). Scope-injection slice: `docs/specs/20261210-prd-scope-injection.md` + `docs/specs/20261210-design-scope-injection.md`. Target sketch: `examples/app/` (rough; not authoritative). Current reality: explicit wiring in `app/`, `core/`, `router/`, `data/`, `views/`, `form/`, `flash/`, `cmd/cozy/`.
+Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (firm, 2026-12-03). Scope-injection slice: `docs/specs/20261210-prd-scope-injection.md` + `docs/specs/20261210-design-scope-injection.md`. Live example: `examples/notes_app/`. Current reality: explicit wiring in `app/`, `core/`, `router/`, `data/`, `views/`, `form/`, `flash/`, `cmd/cozy/`.
 
 ## A (current) -> B (target)
 
@@ -69,7 +69,7 @@ Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (
 - [x] Add a reference app (`examples/notes_app`) that boots via `app.Run`, exercises `OnDB`/`Seed`/`Models`, and uses the `data` convenience methods (`FindOrFail`, `Save`, `DeleteBy`, `FindBy`), `form`, and `flash`. It is part of the root module so `go test ./...` covers it; grow it as each DX step lands. (2026-12-03) Now on file routes and
 the generated `db.Notes` handle: model in `models/`, no hand-wired store.
 (2026-12-11)
-- [ ] Provide a migration path for `examples/app` and docs/manual from explicit wiring to convention DX.
+- [ ] Provide a migration path for docs/manual from explicit wiring to convention DX. (`examples/app` was the rough sketch; it was deleted on 2026-12-11 after `examples/notes_app` took over the shape.)
 - [x] Update README to match the real shipped DX. `examples/notes_app` is the live example: file routes, generated handle, generated registration. (2026-12-11)
 
 ## 9. Verification

@@ -19,7 +19,7 @@
 - Distributed microservices / serverless / edge-worker sprawl; target is single-binary on modest/constrained servers.
 - Massive multi-tier enterprise / search-heavy scale out of the box.
 
-## DX shape (sketch direction; `examples/app` is the rough reference)
+## DX shape (sketch direction; `examples/notes_app` is the live reference)
 
 - File-based routes under `routes/` (convention over config). A generate/build step scans source and emits glue into `_dev/` (gitignored); normal `go build` compiles app + generated code. `cozy dev` regenerates on change.
 - Handlers are verb-named exports (`Get/Post/Put/Patch/Delete`) with typed params + optional bound form; returns are view structs / redirects. Generated adapters bridge to `core.Handler` (`func(*core.Context) core.Response`).
