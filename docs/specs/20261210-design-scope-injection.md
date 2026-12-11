@@ -69,10 +69,11 @@ appear in any path that compiles.
 3. **The body is inlined, not copied into a second function.** The body becomes a
    function literal of the handler's declared return types, called at once, so
    `return` statements stay exactly as written.
-4. **The adapter lives in the route directory**, as `routes/<dir>/zz_gen.go`, in
-   the route package, so the handler's types and imports resolve there.
-   `gen/routes_gen.go` is a thin aggregate: it calls each directory's
-   `Register(r, appDB)`, sorted by import path.
+4. **The adapter lives in the app copy**, as `gen/app/routes/<dir>/zz_gen.go`,
+   in the route package's package, so the handler's types and imports resolve
+   there without a generated file landing in the source tree (rev 6, supersedes
+   "in the route directory"). `gen/routes_gen.go` is a thin aggregate: it calls
+   each copied directory's `Register(r, appDB)`, sorted by import path.
 5. Everything else in the signature is unchanged: path params matched **by name**
    against `{param}`, then at most one form input (`form.Bind`).
 6. The generated entry point is `Register(r *router.Router, appDB *data.DB)`.
@@ -125,7 +126,7 @@ type NoteView struct {
 }
 ```
 
-Generated, in the route directory (`routes/notes/zz_gen.go`):
+Generated, in the app copy (`gen/app/routes/notes/zz_gen.go`):
 
 ```go
 package notes
@@ -397,3 +398,15 @@ Rev 3 asked what "the authored file is not compiled" means. It means only that
 `go build` never sees the file (the build tag excludes it), because the file is
 generator input. It is not an error. The custom compile step was already decided,
 so this is the normal path and not a compromise.
+
+**Rev 6 (2026-12-11, human sign-off): the whole app is copied into `gen/app`.**
+Human: "everything is clean copied into gen dude like you should be able to run
+the compiler with only gen/ visible instead of depending on src/ beyond generation
++ copy step". So the adapter moves out of the source tree, and the source tree is
+generator input only. `cozy routes --gen` rebuilds `gen/app` from scratch, points
+every import of an app package at the copy, and writes the handle so it names the
+copy's model packages. `go build ./gen/app` needs nothing from the source tree;
+`routes/` holds only view types and never a generated file. Details in
+`docs/decisions/0024`. The rev 5 clause "nothing is generated in the route tree"
+now reads "nothing is generated in `routes/`": the copy under `gen/` is the
+compiled app.

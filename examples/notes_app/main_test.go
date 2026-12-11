@@ -14,15 +14,18 @@ import (
 
 	"github.com/lalithaar/cozy-mug/app"
 	"github.com/lalithaar/cozy-mug/data"
+	cozygen "github.com/lalithaar/cozy-mug/examples/notes_app/gen"
+	"github.com/lalithaar/cozy-mug/examples/notes_app/models"
+	"github.com/lalithaar/cozy-mug/router"
 	"github.com/lalithaar/cozy-mug/session"
 )
 
 var csrfRe = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
 
 // newTestServer wires the app exactly as main does, but in-process over an
-// in-memory database. It exercises app.New + AutoMigrate + seed + the real
-// session/CSRF middleware, so the tests cover the same path the server runs.
-func newTestServer(t *testing.T) (*httptest.Server, *store) {
+// in-memory database: generated routes, sessions + CSRF, flash, dev auto-schema
+// and the seed. The tests then drive the same path the server runs.
+func newTestServer(t *testing.T) (*httptest.Server, *data.DB) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -40,29 +43,28 @@ func newTestServer(t *testing.T) (*httptest.Server, *store) {
 		t.Fatalf("session schema: %v", err)
 	}
 
-	st := &store{db: db}
 	a, err := app.New(app.Config{
 		Assets:      assets,
 		DB:          db,
-		Routes:      st.register,
+		Routes:      func(r *router.Router) { cozygen.Register(r, db) },
 		Dev:         true,
 		UI:          true,
 		Funcs:       app.DefaultFuncs(),
 		Session:     sess,
 		Flash:       true,
-		Models:      []any{(*Note)(nil)},
+		Models:      []any{(*models.Note)(nil)},
 		AutoMigrate: true,
 	})
 	if err != nil {
 		t.Fatalf("app: %v", err)
 	}
-	if err := st.seed(ctx, db); err != nil {
+	if err := seed(ctx, db); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 
 	srv := httptest.NewServer(a)
 	t.Cleanup(srv.Close)
-	return srv, st
+	return srv, db
 }
 
 func newClient(t *testing.T) *http.Client {
@@ -79,6 +81,17 @@ func get(t *testing.T, c *http.Client, u string) (int, string) {
 	resp, err := c.Get(u)
 	if err != nil {
 		t.Fatalf("GET %s: %v", u, err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func post(t *testing.T, c *http.Client, u string, form url.Values) (int, string) {
+	t.Helper()
+	resp, err := c.PostForm(u, form)
+	if err != nil {
+		t.Fatalf("POST %s: %v", u, err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
@@ -126,51 +139,69 @@ func TestShowMissingNoteIs404(t *testing.T) {
 
 func TestCreateRejectsMissingCSRF(t *testing.T) {
 	srv, _ := newTestServer(t)
-	resp, err := newClient(t).PostForm(srv.URL+"/notes", url.Values{"title": {"x"}})
-	if err != nil {
-		t.Fatalf("post: %v", err)
+	code, _ := post(t, newClient(t), srv.URL+"/notes", url.Values{"title": {"x"}})
+	if code != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", code)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("status = %d, want 403", resp.StatusCode)
+}
+
+func TestCreateRejectsShortTitle(t *testing.T) {
+	srv, db := newTestServer(t)
+	c := newClient(t)
+	_, body := get(t, c, srv.URL+"/")
+	token := csrfToken(t, body)
+
+	code, body := post(t, c, srv.URL+"/notes", url.Values{"csrf": {token}, "title": {"x"}})
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422", code)
+	}
+	if !strings.Contains(body, "Notes") {
+		t.Fatalf("invalid form should re-render the page:\n%s", body)
+	}
+
+	n, err := data.Scoped[models.Note](db.With(context.Background())).Count()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 { // the two seeded rows only
+		t.Fatalf("invalid note was saved: %d rows", n)
 	}
 }
 
 func TestCreateThenDelete(t *testing.T) {
-	srv, st := newTestServer(t)
+	srv, db := newTestServer(t)
 	c := newClient(t)
 
 	_, body := get(t, c, srv.URL+"/")
 	token := csrfToken(t, body)
 
-	resp, err := c.PostForm(srv.URL+"/notes", url.Values{
+	code, body := post(t, c, srv.URL+"/notes", url.Values{
 		"csrf":  {token},
 		"title": {"A brand new note"},
 		"body":  {"hello"},
 	})
-	if err != nil {
-		t.Fatalf("post: %v", err)
+	if code != http.StatusOK {
+		t.Fatalf("status = %d", code)
 	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK { // client follows the 303 to /
-		t.Fatalf("status = %d, want 200 after redirect", resp.StatusCode)
+	if !strings.Contains(body, "A brand new note") {
+		t.Fatalf("created note missing from the list:\n%s", body)
 	}
 
 	ctx := context.Background()
-	n, err := st.db.Table[Note]().FindBy(ctx, NoteCols.Title, "A brand new note")
+	n, err := data.Scoped[models.Note](db.With(ctx)).FindBy(models.NoteCols.Title, "A brand new note")
 	if err != nil {
 		t.Fatalf("find created: %v", err)
 	}
 
 	_, body = get(t, c, srv.URL+"/")
 	token = csrfToken(t, body)
-	resp, err = c.PostForm(srv.URL+"/notes/"+strconv.FormatInt(n.ID, 10)+"/delete", url.Values{"csrf": {token}})
-	if err != nil {
-		t.Fatalf("delete: %v", err)
+	code, _ = post(t, c, srv.URL+"/notes/"+strconv.FormatInt(n.ID, 10), url.Values{"csrf": {token}})
+	if code != http.StatusOK { // client follows the 303 to /
+		t.Fatalf("delete status = %d", code)
 	}
-	resp.Body.Close()
 
-	if _, err := st.db.Table[Note]().Find(ctx, n.ID); err == nil {
-		t.Fatal("note still exists after delete")
+	code, _ = get(t, c, srv.URL+"/notes/"+strconv.FormatInt(n.ID, 10))
+	if code != http.StatusNotFound {
+		t.Fatalf("note still reachable after delete: %d", code)
 	}
 }

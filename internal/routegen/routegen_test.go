@@ -94,7 +94,7 @@ import "github.com/lalithaar/cozy-mug/core"
 // Get shows one row.
 func Get(id int64) NoteView {
 	// the scope is a generated local
-	n, err := db.Table[Note]().FindOrFail(id)
+	n, err := db.Notes.FindOrFail(id)
 	if err != nil {
 		return NoteView{Err: err}
 	}
@@ -107,7 +107,7 @@ func Get(id int64) NoteView {
 		t.Fatal(err)
 	}
 	h := routes[0].Handlers[0]
-	if !strings.Contains(h.BodyText, "db.Table[Note]().FindOrFail(id)") {
+	if !strings.Contains(h.BodyText, "db.Notes.FindOrFail(id)") {
 		t.Fatalf("body lost the scope call: %q", h.BodyText)
 	}
 	if !strings.Contains(h.BodyText, "the scope is a generated local") {

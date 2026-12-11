@@ -10,7 +10,7 @@
 // Example:
 //
 //	a, db, sess := test.NewApp(t, handlers.Register, func(db *data.DB) []string {
-//	    stmts, _ := db.Table[handlers.Person]().SchemaSQL()
+//	    stmts, _ := data.SchemaSQLFor(db, &handlers.Person{})
 //	    return stmts
 //	})
 //	rec := httptest.NewRecorder()

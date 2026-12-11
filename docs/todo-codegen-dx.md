@@ -8,7 +8,7 @@ Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (
 - **Routing:** explicit `router.Router` registrations (`router/router.go`) -> file-based `routes/` scanned by convention; generated registration.
 - **Handlers:** `func(*core.Context) core.Response` (`core/handler.go`) -> exported `Get/Post/Put/Patch/Delete` with typed path params + optional bound form; return view struct / redirect value.
 - **Views:** `c.Render(status,"name",&View{})` with string names (`core/context.go`,`views/views.go`) -> convention-mapped template name + typed view index (`views.*`); auto-render returned view values.
-- **Data:** `db.Table[M]().Where(C[M]("id").Eq(id)).One(ctx)` / ctx-based CRUD (`data/table.go`,`data/mutate.go`) -> request/app-scoped generated accessors (`db.Notes.FindOrFail(id)`, `All()`, `Create(&v)`, no ctx arg).
+- **Data:** `db.Table[M]().Where(C[M]("id").Eq(id)).One(ctx)` / ctx-based CRUD (`data/table.go`,`data/mutate.go`) -> request/app-scoped generated accessors (`db.Notes.Find(id)`, `All()`, `Create(&v)`, no ctx arg). Spec: `docs/specs/20261211-prd-db-accessor.md`.
 - **Flash:** `flash.Add(c,...)` / `flash.Messages` / processor (`flash/flash.go`) -> ergonomic `flash.Set/Pop` style that works in handler flow (request-scoped).
 - **Build:** hand-wired Go only -> build-time generate (`go/parser`+`go/ast`) emitting `_dev/` (gitignored), compiled with app; `cozy dev` regenerates on change.
 
@@ -45,11 +45,12 @@ Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (
 ## 5. Data ergonomic layer (generated, request/app-scoped)
 - [x] Primitive: `data.Scope` (`db.With(ctx)`) binds the request context once; `ScopedTable[M]`/`ScopedQuery[M]` mirror the ctx-taking API without a `ctx` arg (`FindOrFail`, `All`, `Create`, `Save`, `DeleteBy`, `Exists`, `Page`, ...). Tests cover CRUD, Tx, and ctx cancellation. (`data/scope.go`, 2026-12-03)
 - [x] Decide how a route handler obtains its `*data.Scope` (ADR 0024 Implementation notes): explicit injected handler param (`func Get(db *data.Scope, id int64)`), generated `Register(r, db)` builds it per request; app-owned global rejected. (2026-12-10)
-- [ ] Generate typed table accessors from model/DB declarations (`db.Notes` plural PascalCase) that capture the scope (no `ctx` arg in ergonomic methods).
+- [x] Generate typed table accessors from model/DB declarations (`db.Notes`, named from the `db:` table tag) that capture the scope (no `ctx` arg in ergonomic methods). (`gen/appdb/db_gen.go`, `cozy generate db`; `docs/specs/20261211-design-db-accessor.md`, 2026-12-11)
 - [x] Core convenience methods over `data.Table[M]` (context-based): `Find`, `FindOrFail` (404 on miss), `FindBy`, `First`, `Last`, `Exists`, `Save` (insert when PK zero else update), `DeleteBy`. (`data/convenience.go`, 2026-12-03)
 - [x] Implement default request-scoped methods via `data.Scope` + `ScopedTable`/`ScopedQuery`: `All`, `First`, `Last`, `Find`, `FindOrFail`, `FindBy`, `Count`, `Exists`, `Where/OrderBy/Limit/Offset/With` passthrough, `Create`, `Update`, `Save`, `Delete`, `DeleteBy`, `Page`.
 - [ ] Define `Save`/`FindBy`/`Exists`/`id`-arg semantics precisely (open ADR item); keep `Update` whole-row + version-conflict behavior (`0016`).
-- [ ] Generate/standardize column tokens (`C[M]`/`R[M]`) or typed field helpers so queries stay checked (fix/wire P1 generator direction as needed).
+- [x] Generate/standardize column tokens (`C[M]`/`R[M]`) or typed field helpers so queries stay checked. `cozy generate model` and `cozy new` emit the `C[M]` token blocks; further token polish stays a separate slice.
+- [ ] Emit the token struct with the model, one token per column and per relation, so a query reads exactly `posts, err := db.Posts.With(P.Author).Where(P.AuthorID.Eq(uid)).OrderBy(P.CreatedAt.Desc()).Limit(10).All()`. Today `NoteCols` is hand-written and partial (it can miss a column) and a relation is the string `data.R[Post]("Author")`; a rename does not fix either. Then the snippet in `docs/decisions/0016` and `README.md` is real code, and call sites get shorter than the old `db.Table[Post]()` form. (Raised by the human 2026-12-11.)
 - [x] Decide how scoped accessor obtains `context.Context`/tx: the scope captures `c.R.Context()` once; Tx is `scope.Tx(func(*Tx) error)`. (Injection point into handlers still open, above.)
 
 ## 6. Flash / form / small ergonomics
@@ -65,9 +66,11 @@ Source of truth for direction: `docs/decisions/0024-file-routes-codegen-dx.md` (
 
 ## 8. Compatibility / migration
 - [ ] Keep current explicit packages (`core/router/data/views/form/flash/app.New`) as the stable compile target; generated DX is a layer over them.
-- [x] Add a reference app (`examples/notes_app`) that boots via `app.Run`, exercises `OnDB`/`Seed`/`Models`, and uses the `data` convenience methods (`FindOrFail`, `Save`, `DeleteBy`, `FindBy`), `form`, and `flash`. It is part of the root module so `go test ./...` covers it; grow it as each DX step lands. (2026-12-03)
+- [x] Add a reference app (`examples/notes_app`) that boots via `app.Run`, exercises `OnDB`/`Seed`/`Models`, and uses the `data` convenience methods (`FindOrFail`, `Save`, `DeleteBy`, `FindBy`), `form`, and `flash`. It is part of the root module so `go test ./...` covers it; grow it as each DX step lands. (2026-12-03) Now on file routes and
+the generated `db.Notes` handle: model in `models/`, no hand-wired store.
+(2026-12-11)
 - [ ] Provide a migration path for `examples/app` and docs/manual from explicit wiring to convention DX.
-- [ ] Update README (currently aspirational) to match the real shipped DX, or clearly label sketch vs current.
+- [x] Update README to match the real shipped DX. `examples/notes_app` is the live example: file routes, generated handle, generated registration. (2026-12-11)
 
 ## 9. Verification
 - [x] Unit tests: signature adaptation (`emit`), path coercion, view/response returns, `//cozy:view` override, DELETE-requires-response, second-return validation, ≤1 input. (`internal/routegen`, 2026-12-03)

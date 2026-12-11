@@ -114,16 +114,23 @@ func devBinaryPath(dir string) string {
 }
 
 type devRunner struct {
-	dir     string
-	bin     string
-	port    string
-	mu      sync.Mutex
-	cmd     *exec.Cmd
+	dir      string
+	bin      string
+	port     string
+	mu       sync.Mutex
+	cmd      *exec.Cmd
 	stopping bool
-	crashes int
+	crashes  int
 }
 
 func (r *devRunner) build() bool {
+	// gen/app is compiled by this build (main imports gen/routes_gen.go). A copy
+	// left behind by an older generation would serve old handlers, so stop and
+	// name the problem instead of building it.
+	if err := checkFresh(r.dir); err != nil {
+		fmt.Println("cozy dev:", err)
+		return false
+	}
 	fmt.Println("cozy dev: building...")
 	cmd := exec.Command("go", "build", "-o", r.bin, ".")
 	cmd.Dir = r.dir

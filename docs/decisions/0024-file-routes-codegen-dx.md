@@ -116,14 +116,28 @@ Closes the gap between the current explicit-wiring API and the Rails-like, conve
 - **Scope injection is an inlined closure local** (rev 5, 2026-12-10; supersedes
   the rev 4 note above). The author declares no scope parameter: route files are
   generator input (`//go:build cozygen`) and `cozy` re-emits each handler body
-  inside the adapter, where it declares `db := appDB.With(c.R.Context())` and
-  calls no other function. The body appears once; nothing is generated in the
+  inside the adapter, where it declares `db := appdb.With(appDB, c.R.Context())`
+  (amended 2026-12-11: the handle is the generated `appdb.DB`, not a bare
+  `*data.Scope`; see `docs/specs/20261211-design-db-accessor.md`) and calls no
+  other function. The body appears once; nothing is generated in the
   route tree; `Register(r *router.Router, appDB *data.DB)` panics on a nil handle.
   Rev 4 recorded a generated copy per route dir (`zz_gen.go`); that was my
   mis-record, not a decision, and is withdrawn. Open item that the inlined form
   creates: a type declared in the route package (`NoteView`, `NoteForm`) cannot be
   named from `gen/`, so those types must move to a compiled package or be
   generated with the route (design doc 13.1).
+- **The reference app is on file routes; `bound` and response errors added**
+  (2026-12-11, built). `examples/notes_app` lost its hand-wired `store.go`: the
+  model moved to `models/`, the pages to `routes/index.go` and
+  `routes/notes/{index,id}.go`, the view structs to compiled `views.go` files,
+  and `main` registers the generated aggregate (`cozygen.Register(r, db)`).
+  Two gaps surfaced and are fixed in the emitter: a form handler could not see
+  its parsed form (the body only got the value, so it could not stop an invalid
+  save), and a `core.Response` handler could not return an error. The adapter
+  now declares `bound` (the `*form.Form[T]`) for an input, and accepts
+  `(core.Response, error)`, sending the error through `c.Error`. `bound` joins
+  `db` as a generated local a body may read; an input param named `bound` is an
+  error.
 - **Scope adapter is generated per route directory** (2026-12-10, built). With the
   inlined-closure shape, the adapter has to sit in the route package or the
   handler's types cannot resolve, so `cozy routes --gen` now writes
@@ -145,3 +159,41 @@ Closes the gap between the current explicit-wiring API and the Rails-like, conve
   Directory segments stay literal, so a param comes only from a member file and
   `/notes/{id}/comments` has no shape yet. Rejected: `_id.go` (the go tool ignores
   leading-underscore files, and a marker adds nothing the name does not say).
+- **The whole app is copied into `gen/app`; source is input only** (2026-12-11,
+  built; supersedes "Scope adapter is generated per route directory" above).
+  Human: "everything is clean copied into gen dude like you should be able to run
+  the compiler with only gen/ visible instead of depending on src/ beyond
+  generation + copy step". `cozy routes --gen` now deletes and rebuilds `gen/app`
+  from the app root: every hand-written file (main, models, seed, view types,
+  templates) is copied, each generator-input route file is replaced by its
+  directory's adapter (`gen/app/routes/<dir>/zz_gen.go`, same package name), and
+  every import of an app package is pointed at the copy (`.../gen/app/...`;
+  paths already under `gen/` are left alone). The handle in `gen/appdb` is
+  rendered with the same rewrite, so a handler body and `db.Notes` share one
+  `Note` type; the aggregate imports `gen/app/routes...`, never the source.
+  Nothing is written into `routes/` any more, and the old `zz_gen.go` files are
+  deleted on the next run. `gen/app/main.go` keeps `//go:embed views` and
+  `views/` is copied beside it, because `go:embed` cannot reach outside its own
+  directory. Not copied: `migrations/`, `testdata/`, `vendor`, `node_modules`,
+  dot and `_` directories, `*_test.go`. A copied `.go` file loses a `cozygen`
+  build constraint: the copy is the compiled app. `gen/` is gitignored, so it is
+  build output like `dist/`, and the source tree still builds because a route
+  dir holds only its untagged view types. The model scan skips `gen/`, or the
+  copy's models would be scanned as a second set. Proof: with `routes/`,
+  `models/`, `views/`, `main.go`, `seed.go`, `main_test.go` and `migrations/`
+  moved out of the example, `go build ./gen/app` succeeded, and the binary served
+  `/` 303 -> `/notes`, `/notes` 200 with the seeded note, `/notes/1` 200,
+  `/notes/9999` 404. Rerun is byte-identical.
+- **A stale copy fails loudly** (2026-12-11, built). Generation writes
+  `gen/app/cozygen.digest`, one `sha256  path` line per source file the copy was
+  made from (route inputs included; `zz_gen.go` and `*_test.go` excluded). It is
+  the last write of a run, so an interrupted run leaves no manifest and the copy
+  reads as stale. `cozy dev` checks the manifest against the source tree before
+  every build and refuses to build when a file was added, removed or changed,
+  naming the first file: otherwise the build compiles and serves the old
+  handlers with no warning. `go build ./gen/app` alone cannot make this check,
+  because it sees only `gen/` and cannot compare against the source. The rule is:
+  build through `cozy dev`, or rerun generation. `cmd/cozy/appcopy_test.go`
+  covers the import rewrite, the `cozygen` tag strip, skipped route inputs,
+  excluded dirs, the manifest, and that a run writes nothing into the source
+  tree.

@@ -37,14 +37,14 @@ var noteCols = struct {
 
 // User is a row in the users table (app-owned, auth stays opt-in).
 type User struct {
-	data.Model `db:"users"`
-	ID         int64     `db:"id auto"`
-	Email      string    `db:"email unique" required:"" email:""`
-	Password   string    `db:"-" form:"password" required:"" min:"8"`
-	PasswordHash string  `db:"password_hash"`
-	CreatedAt  time.Time `db:"created_at"`
-	UpdatedAt  time.Time `db:"updated_at"`
-	Version    int64     `db:"version"`
+	data.Model   `db:"users"`
+	ID           int64     `db:"id auto"`
+	Email        string    `db:"email unique" required:"" email:""`
+	Password     string    `db:"-" form:"password" required:"" min:"8"`
+	PasswordHash string    `db:"password_hash"`
+	CreatedAt    time.Time `db:"created_at"`
+	UpdatedAt    time.Time `db:"updated_at"`
+	Version      int64     `db:"version"`
 }
 
 // UserLoader resolves a user for the auth processor.
@@ -75,7 +75,7 @@ type Store struct {
 func NewStore(db *data.DB) *Store { return &Store{db: db} }
 
 func (s *Store) Seed(ctx context.Context) error {
-	n, err := s.db.Table[Note]().Count(ctx)
+	n, err := data.Scoped[Note](s.db.With(ctx)).Count()
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func (s *Store) Seed(ctx context.Context) error {
 		{Title: "First note", Body: "Hello from the cozy-mug example."},
 		{Title: "Second note", Body: "Frugal and server-rendered.\nNo build step."},
 	} {
-		if err := s.db.Table[Note]().Create(ctx, &m); err != nil {
+		if err := data.Scoped[Note](s.db.With(ctx)).Create(&m); err != nil {
 			return err
 		}
 	}
@@ -154,7 +154,7 @@ func (s *Store) createNote(c *core.Context) core.Response {
 		return c.Render(http.StatusUnprocessableEntity, "home", &homeView{Notes: notes, Form: f})
 	}
 	n := f.Value
-	if err := s.db.Table[Note]().Create(c.R.Context(), &n); err != nil {
+	if err := data.Scoped[Note](s.db.With(c.R.Context())).Create(&n); err != nil {
 		f.AddError("", "Could not save the note.")
 		notes, _ := s.allNotes(c.R.Context())
 		return c.Render(http.StatusUnprocessableEntity, "home", &homeView{Notes: notes, Form: f})
@@ -212,7 +212,7 @@ func (s *Store) register(c *core.Context) core.Response {
 		return c.Error(err)
 	}
 	u := User{Email: email, PasswordHash: hash}
-	if err := s.db.Table[User]().Create(c.R.Context(), &u); err != nil {
+	if err := data.Scoped[User](s.db.With(c.R.Context())).Create(&u); err != nil {
 		return c.Render(http.StatusUnprocessableEntity, "auth/register", &authView{Error: "Could not create account (email may already be used)."})
 	}
 	if err := auth.Login(c, u.ID); err != nil {
@@ -235,20 +235,20 @@ func (s *Store) logout(c *core.Context) core.Response {
 func (s *Store) notFound(c *core.Context) core.Response { return c.Error(core.NotFound(nil)) }
 
 func (s *Store) allNotes(ctx context.Context) ([]Note, error) {
-	return s.db.Table[Note]().OrderBy(noteCols.ID.Asc()).All(ctx)
+	return data.Scoped[Note](s.db.With(ctx)).OrderBy(noteCols.ID.Asc()).All()
 }
 
 func (s *Store) noteByID(ctx context.Context, id int64) (Note, error) {
-	return s.db.Table[Note]().Where(noteCols.ID.Eq(id)).One(ctx)
+	return data.Scoped[Note](s.db.With(ctx)).Where(noteCols.ID.Eq(id)).One()
 }
 
 func (s *Store) userByEmail(ctx context.Context, email string) (User, error) {
 	// Column token via direct where for email.
-	return s.db.Table[User]().Where(data.C[User]("email").Eq(email)).One(ctx)
+	return data.Scoped[User](s.db.With(ctx)).Where(data.C[User]("email").Eq(email)).One()
 }
 
 func (s *Store) userByID(ctx context.Context, id int64) (User, error) {
-	return s.db.Table[User]().Where(data.C[User]("id").Eq(id)).One(ctx)
+	return data.Scoped[User](s.db.With(ctx)).Where(data.C[User]("id").Eq(id)).One()
 }
 
 // Processors for the auth template.
@@ -266,4 +266,3 @@ func flash(c *core.Context) map[string]any {
 	s.Delete("flash")
 	return map[string]any{"flash": msg}
 }
-

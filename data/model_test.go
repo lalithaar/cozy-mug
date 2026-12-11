@@ -78,7 +78,7 @@ func testDB(t *testing.T) *data.DB {
 	t.Cleanup(func() { db.Close() })
 	for _, schema := range []func() error{
 		func() error {
-			stmts, err := db.Table[Author]().SchemaSQL()
+			stmts, err := data.SchemaSQLFor(db, &Author{})
 			if err != nil {
 				return err
 			}
@@ -90,7 +90,7 @@ func testDB(t *testing.T) *data.DB {
 			return nil
 		},
 		func() error {
-			stmts, err := db.Table[Post]().SchemaSQL()
+			stmts, err := data.SchemaSQLFor(db, &Post{})
 			if err != nil {
 				return err
 			}
@@ -102,7 +102,7 @@ func testDB(t *testing.T) *data.DB {
 			return nil
 		},
 		func() error {
-			stmts, err := db.Table[Comment]().SchemaSQL()
+			stmts, err := data.SchemaSQLFor(db, &Comment{})
 			if err != nil {
 				return err
 			}
@@ -124,7 +124,7 @@ func testDB(t *testing.T) *data.DB {
 func createPost(t *testing.T, db *data.DB, author *Author, title string) *Post {
 	t.Helper()
 	p := &Post{Title: title, Body: nil, AuthorID: author.ID}
-	if err := db.Table[Post]().Create(context.Background(), p); err != nil {
+	if err := data.Scoped[Post](db.With(context.Background())).Create(p); err != nil {
 		t.Fatalf("create post: %v", err)
 	}
 	return p
@@ -137,7 +137,7 @@ func TestCreateAndLoad(t *testing.T) {
 	ctx := context.Background()
 
 	ada := &Author{Name: "Ada"}
-	if err := db.Table[Author]().Create(ctx, ada); err != nil {
+	if err := data.Scoped[Author](db.With(ctx)).Create(ada); err != nil {
 		t.Fatalf("create author: %v", err)
 	}
 	if ada.ID == 0 {
@@ -152,7 +152,7 @@ func TestCreateAndLoad(t *testing.T) {
 		t.Fatal("timestamps not set on create")
 	}
 
-	got, err := db.Table[Post]().Where(toc.ID.Eq(p.ID)).One(ctx)
+	got, err := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(p.ID)).One()
 	if err != nil {
 		t.Fatalf("one: %v", err)
 	}
@@ -161,12 +161,12 @@ func TestCreateAndLoad(t *testing.T) {
 	}
 
 	createPost(t, db, ada, "Second")
-	n, err := db.Table[Post]().Count(ctx)
+	n, err := data.Scoped[Post](db.With(ctx)).Count()
 	if err != nil || n != 2 {
 		t.Fatalf("count = %d, %v", n, err)
 	}
 
-	rows, total, err := db.Table[Post]().OrderBy(toc.ID.Asc()).Page(ctx, 2, 1)
+	rows, total, err := data.Scoped[Post](db.With(ctx)).OrderBy(toc.ID.Asc()).Page(2, 1)
 	if err != nil || total != 2 || len(rows) != 1 || rows[0].Title != "Second" {
 		t.Fatalf("page: rows=%+v total=%d err=%v", rows, total, err)
 	}
@@ -176,15 +176,15 @@ func TestNullableColumn(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
 	ada := &Author{Name: "Ada"}
-	if err := db.Table[Author]().Create(ctx, ada); err != nil {
+	if err := data.Scoped[Author](db.With(ctx)).Create(ada); err != nil {
 		t.Fatal(err)
 	}
 	txt := "hello"
 	p := &Post{Title: "t", Body: &txt, AuthorID: ada.ID}
-	if err := db.Table[Post]().Create(ctx, p); err != nil {
+	if err := data.Scoped[Post](db.With(ctx)).Create(p); err != nil {
 		t.Fatal(err)
 	}
-	got, err := db.Table[Post]().Where(toc.ID.Eq(p.ID)).One(ctx)
+	got, err := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(p.ID)).One()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,23 +197,23 @@ func TestUpdateOptimisticLock(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
 	ada := &Author{Name: "Ada"}
-	if err := db.Table[Author]().Create(ctx, ada); err != nil {
+	if err := data.Scoped[Author](db.With(ctx)).Create(ada); err != nil {
 		t.Fatal(err)
 	}
 	p := createPost(t, db, ada, "orig")
 
 	// Two copies of the same row: whoever updates second is stale.
-	a, err := db.Table[Post]().Where(toc.ID.Eq(p.ID)).One(ctx)
+	a, err := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(p.ID)).One()
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := db.Table[Post]().Where(toc.ID.Eq(p.ID)).One(ctx)
+	b, err := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(p.ID)).One()
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	a.Title = "from A"
-	if err := db.Table[Post]().Update(ctx, &a); err != nil {
+	if err := data.Scoped[Post](db.With(ctx)).Update(&a); err != nil {
 		t.Fatalf("update A: %v", err)
 	}
 	if a.Version != 2 {
@@ -221,14 +221,14 @@ func TestUpdateOptimisticLock(t *testing.T) {
 	}
 
 	b.Title = "from B"
-	err = db.Table[Post]().Update(ctx, &b)
+	err = data.Scoped[Post](db.With(ctx)).Update(&b)
 	var he *core.HTTPError
 	if !errors.As(err, &he) || he.Status != 409 {
 		t.Fatalf("stale update should be Conflict(409), got %v", err)
 	}
 
 	// The winner's value persists; reloading shows version 2.
-	got, err := db.Table[Post]().Where(toc.ID.Eq(p.ID)).One(ctx)
+	got, err := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(p.ID)).One()
 	if err != nil || got.Title != "from A" || got.Version != 2 {
 		t.Fatalf("after conflict: %+v err=%v", got, err)
 	}
@@ -238,15 +238,15 @@ func TestUpdateMissingRowIsNotFound(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
 	ada := &Author{Name: "Ada"}
-	if err := db.Table[Author]().Create(ctx, ada); err != nil {
+	if err := data.Scoped[Author](db.With(ctx)).Create(ada); err != nil {
 		t.Fatal(err)
 	}
 	p := createPost(t, db, ada, "x")
-	if err := db.Table[Post]().Delete(ctx, p); err != nil {
+	if err := data.Scoped[Post](db.With(ctx)).Delete(p); err != nil {
 		t.Fatal(err)
 	}
 	p.Title = "ghost writes"
-	err := db.Table[Post]().Update(ctx, p)
+	err := data.Scoped[Post](db.With(ctx)).Update(p)
 	var he *core.HTTPError
 	if !errors.As(err, &he) || he.Status != 404 {
 		t.Fatalf("update of a deleted row should be NotFound, got %v", err)
@@ -257,14 +257,14 @@ func TestDeleteAndOneNotFound(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
 	ada := &Author{Name: "Ada"}
-	if err := db.Table[Author]().Create(ctx, ada); err != nil {
+	if err := data.Scoped[Author](db.With(ctx)).Create(ada); err != nil {
 		t.Fatal(err)
 	}
 	p := createPost(t, db, ada, "x")
-	if err := db.Table[Post]().Delete(ctx, p); err != nil {
+	if err := data.Scoped[Post](db.With(ctx)).Delete(p); err != nil {
 		t.Fatal(err)
 	}
-	_, err := db.Table[Post]().Where(toc.ID.Eq(p.ID)).One(ctx)
+	_, err := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(p.ID)).One()
 	var he *core.HTTPError
 	if !errors.As(err, &he) || he.Status != 404 {
 		t.Fatalf("one on missing row should be NotFound, got %v", err)
@@ -275,33 +275,34 @@ func TestPredicateVocabulary(t *testing.T) {
 	db := testDB(t)
 	ctx := context.Background()
 	ada := &Author{Name: "Ada"}
-	if err := db.Table[Author]().Create(ctx, ada); err != nil {
+	if err := data.Scoped[Author](db.With(ctx)).Create(ada); err != nil {
 		t.Fatal(err)
 	}
 	for i := 1; i <= 3; i++ {
 		createPost(t, db, ada, "post")
 	}
 
+	posts := data.Scoped[Post](db.With(ctx))
 	cases := []struct {
-		query *data.Query[Post]
+		query *data.ScopedQuery[Post]
 		want  int
 	}{
-		{db.Table[Post]().Where(toc.ID.Lte(2)), 2},
-		{db.Table[Post]().Where(toc.ID.Gt(4)), 0},
-		{db.Table[Post]().Where(toc.ID.In(int64(1), int64(3))), 2},
-		{db.Table[Post]().Where(toc.Title.Like("pos%")), 3},
-		{db.Table[Post]().Where(toc.Body.Nil()), 3},
-		{db.Table[Post]().Where(toc.Body.NotNil()), 0},
+		{posts.Where(toc.ID.Lte(2)), 2},
+		{posts.Where(toc.ID.Gt(4)), 0},
+		{posts.Where(toc.ID.In(int64(1), int64(3))), 2},
+		{posts.Where(toc.Title.Like("pos%")), 3},
+		{posts.Where(toc.Body.Nil()), 3},
+		{posts.Where(toc.Body.NotNil()), 0},
 	}
 	for _, c := range cases {
-		rows, err := c.query.All(ctx)
+		rows, err := c.query.All()
 		if err != nil || len(rows) != c.want {
 			t.Errorf("query got %d rows err=%v", len(rows), err)
 		}
 	}
 
 	// A predicate on a column that does not exist is a loud error.
-	_, err := db.Table[Post]().Where(data.C[Post]("nope").Eq(1)).All(ctx)
+	_, err := data.Scoped[Post](db.With(ctx)).Where(data.C[Post]("nope").Eq(1)).All()
 	if err == nil {
 		t.Fatal("unknown column should error")
 	}
@@ -313,10 +314,10 @@ func TestRelationsEagerLoading(t *testing.T) {
 
 	ada := &Author{Name: "Ada"}
 	bob := &Author{Name: "Bob"}
-	if err := db.Table[Author]().Create(ctx, ada); err != nil {
+	if err := data.Scoped[Author](db.With(ctx)).Create(ada); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Table[Author]().Create(ctx, bob); err != nil {
+	if err := data.Scoped[Author](db.With(ctx)).Create(bob); err != nil {
 		t.Fatal(err)
 	}
 	p1 := createPost(t, db, ada, "by ada")
@@ -327,16 +328,16 @@ func TestRelationsEagerLoading(t *testing.T) {
 		{PostID: p1.ID, Text: "nice"},
 		{PostID: p1.ID, Text: "again"},
 	} {
-		if err := db.Table[Comment]().Create(ctx, c); err != nil {
+		if err := data.Scoped[Comment](db.With(ctx)).Create(c); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	posts, err := db.Table[Post]().
+	posts, err := data.Scoped[Post](db.With(ctx)).
 		Where(toc.AuthorID.Eq(ada.ID)).
 		With(toc.Author, toc.Comments).
 		OrderBy(toc.ID.Asc()).
-		All(ctx)
+		All()
 	if err != nil {
 		t.Fatalf("all with relations: %v", err)
 	}
@@ -358,7 +359,7 @@ func TestRelationsEagerLoading(t *testing.T) {
 	}
 
 	// Single row + has-many via One.
-	one, err := db.Table[Post]().Where(toc.ID.Eq(p1.ID)).With(toc.Comments).One(ctx)
+	one, err := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(p1.ID)).With(toc.Comments).One()
 	if err != nil || len(one.Comments) != 2 || one.Comments[0].PostID != p1.ID {
 		t.Fatalf("One with relation: %+v err=%v", one, err)
 	}
@@ -372,10 +373,10 @@ func TestBadModelPanics(t *testing.T) {
 	defer db.Close()
 	defer func() {
 		if recover() == nil {
-			t.Fatal("unbroken model should panic at Table")
+			t.Fatal("unbroken model should panic at Scoped")
 		}
 	}()
-	db.Table[badModel]()
+	data.Scoped[badModel](db.With(context.Background()))
 }
 
 type badModel struct {

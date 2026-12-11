@@ -37,7 +37,7 @@ The nucleus, for the record; **no adoption promise** (module path is still the
   (whole-row, optimistic `.version` lock → `core.Conflict`) + relations
   (`*T`/`[]*T`, eager `With(...)`); auto timestamps; reviewable per-dialect
   (sqlite/postgres) migration artifacts + an explicit `migrate` step. The `data`
-  package was rebuilt (`db.Table[M]()` entry point, `data.C`+`data/R` tokens,
+  package was rebuilt (`data.C`+`data/R` tokens,
   `Query` pipe; app tables now come only from `cozy migrate`, `EnsureSchema`
   removed — `SchemaSQL` is the exported generator entry point for tools/tests);
   verified on SQLite, example rewired + seeded, guarded by `data/model_test.go`.
@@ -177,7 +177,7 @@ Goal: match Rails/Django's interactive story.
 - [ ] LOG entry appended: date + what changed + why
 
 ### What stays out of scope (firm exclusions, `0002`)
-- No ORM / ActiveRecord replacement; `data.Table[M]()` remains the boundary.
+- No ORM / ActiveRecord replacement; the generated `db.<Model>` handle remains the boundary.
 - No API / SPA / REST support; SSR-only.
 - No automatic migrations in production (even behind `AutoMigrate`, which is dev-only).
 - No config files; environment variables remain the whole story (`settings`).

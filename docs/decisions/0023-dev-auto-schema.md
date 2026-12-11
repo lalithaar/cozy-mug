@@ -6,7 +6,7 @@
 
 ## Opinion
 
-`app.Config.AutoMigrate` (default `false`) applies model-derived DDL (`data.Table[M]().SchemaSQL()`) on boot **only when `Dev` is true**. It is never applied in production. This removes the manual `SchemaSQL()` exec step from `cozy dev` and test setup while keeping production strictly migration-driven (`cozy migrate`).
+`app.Config.AutoMigrate` (default `false`) applies model-derived DDL (`data.SchemaSQLFor(db, model)`) on boot **only when `Dev` is true**. It is never applied in production. This removes the manual `SchemaSQL()` exec step from `cozy dev` and test setup while keeping production strictly migration-driven (`cozy migrate`).
 
 ## Because
 

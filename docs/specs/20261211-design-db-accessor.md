@@ -1,0 +1,348 @@
+# Design — Per-model data accessors (`db.Notes`)
+
+- Status: draft, for review before implementation
+- Date: 2026-12-11 (rev 2: open items answered in review)
+- Related: ADR 0016 (amended by this slice's ADR), `docs/specs/20261211-prd-db-accessor.md`,
+  `docs/specs/20261210-design-scope-injection.md` (defines `db` in the handler)
+- Code today: `data/{table,scope,convenience,mutate}.go`,
+  `internal/routegen/emit.go`, `cmd/cozy/{gen,migrate}.go`, `app/app.go`
+
+## 1. Context and scope
+
+The scope-injection slice binds `db` per request and inlines the handler body
+into the adapter. It stops at `db.Table[Note]().All()`: the model still travels
+as a type argument, because Go has no external receivers and a method for `Note`
+cannot be added to `*data.DB` outside `data`.
+
+This doc fixes the shape that removes the type argument: the per-request handle
+becomes a generated struct with one field per model, each field holding the
+context-bound table for that model.
+
+```go
+db := appdb.With(appDB, c.R.Context())
+notes, err := db.Notes.OrderBy(N.ID.Asc()).All()
+n, err := db.Notes.Find(id)
+```
+
+It covers the naming rules, the generated file, what leaves the public API,
+every edge case and its outcome, the schema paths that must not move, and the
+test plan. The framework is internal, so the old shape is deleted rather than
+kept beside the new one.
+
+## 2. Goals and non-goals
+
+**Goals**
+
+- One accessor name per model, derived from the declaration, not guessed.
+- The handler's call site names the intent (`db.Notes.All()`), not the plumbing.
+- Zero forwarding methods: the field is typed `*data.ScopedTable[M]`, which
+  already has the whole method set.
+- Deterministic, gofmt-clean output that is safe to delete and regenerate.
+- Model scan shared with `cozy migrate new`, so both read `db:` tags one way.
+- No change to schema generation, relations, locking, timestamps or migrations.
+
+**Non-goals**
+
+- Query scopes or model methods (`db.PublishedNotes`, `Note.Publish()`).
+- Accessors bound to an open transaction (`tx.Notes`) — section 9.
+- Aggregates (`Sum`, `Max`), joins, `GroupBy`, `Pluck`, upsert.
+- Keeping `db.Table[M]()` working. It goes.
+- Changing how `db` is injected into file routes; that slice is done.
+
+## 3. Decision summary
+
+1. **The handle is a generated struct with embedded scope**: `type DB struct {
+   *data.Scope; Notes *data.ScopedTable[models.Note]; ... }`, built by
+   `appdb.With(app *data.DB, ctx context.Context) DB`.
+2. **The accessor name comes from the table name** in the model's `db:"..."` tag:
+   `notes` → `Notes`, `note_tags` → `NoteTags`. Ambiguous Go type names
+   (`Note` in two packages) then cannot collide, and pluralization is never
+   guessed.
+3. **Fields, not methods.** `db.Notes` is a field. It is filled by the only
+   constructor, so a nil accessor means the handle was built by hand — a
+   programmer error, not a state the framework produces.
+4. **The generic constructor survives, the shape does not.** Generated code needs
+   one exported way to bind a model to a scope: `data.Scoped[M](s *data.Scope)
+   *data.ScopedTable[M]`. `data.DB.Table[M]()` and `data.Scope.Table[M]()` are
+   deleted, and the unbound `Table[M]`/`Query[M]` types become unexported. The
+   escape hatches `(*ScopedTable[M]).Table()` and `(*ScopedQuery[M]).Query()` go
+   too: with the raw types internal, they would return unnameable values to the
+   caller. Decided in review 2026-12-11.
+5. **The handle lives in `gen/appdb/`**, never in `gen/`: the aggregate
+   `gen/routes_gen.go` imports the route directories, so a route directory that
+   imported `gen/` would close an import cycle (5.3).
+6. **The route generator emits `db := appdb.With(appDB, c.R.Context())`** in
+   place of `db := appDB.With(c.R.Context())`. Nothing else in the adapter
+   changes.
+7. **Schema paths do not move** (section 8): they never went through
+   `Table[M]()`.
+8. **Name clashes are errors at generate time**, naming both sides (6.3, 6.4,
+   6.10). Never silently dropped, never auto-renamed.
+
+## 4. API surface
+
+### 4.1 Authored (route file, not compiled)
+
+```go
+//go:build cozygen
+
+// routes/notes/index.go
+package notes
+
+func Get() NotesView {
+	notes, err := db.Notes.OrderBy(N.ID.Asc()).All()
+	if err != nil {
+		return NotesView{Err: err}
+	}
+	return NotesView{Notes: notes}
+}
+```
+
+`N` is the existing generated column-token var for `Note` (`NoteCols` today,
+kept as is this slice). `db` is the local the route generator declares.
+
+### 4.2 Generated route adapter (unchanged apart from one line)
+
+```go
+func Register(r *router.Router, appDB *data.DB) {
+	// GET /notes
+	r.Get("/notes", func(c *core.Context) core.Response {
+		db := appdb.With(appDB, c.R.Context())
+		v := func() NotesView {
+			// your body, unchanged
+		}()
+		return c.Render(http.StatusOK, "notes/index", &v)
+	})
+}
+```
+
+### 4.3 Generated handle, `gen/appdb/db_gen.go`
+
+```go
+// Code generated by cozy; DO NOT EDIT.
+
+package appdb
+
+import (
+	"context"
+
+	"example.com/app/models"
+	"github.com/lalithaar/cozy-mug/data"
+)
+
+// DB is the per-request data handle: one field per model, each bound to the
+// request context. Build it with With.
+type DB struct {
+	*data.Scope
+	NoteTags *data.ScopedTable[models.NoteTag]
+	Notes    *data.ScopedTable[models.Note]
+	Posts    *data.ScopedTable[models.Post]
+}
+
+// With binds app to ctx and fills the accessors.
+func With(app *data.DB, ctx context.Context) DB {
+	s := app.With(ctx)
+	return DB{
+		Scope:    s,
+		NoteTags: data.Scoped[models.NoteTag](s),
+		Notes:    data.Scoped[models.Note](s),
+		Posts:    data.Scoped[models.Post](s),
+	}
+}
+```
+
+Fields are sorted by field name for a stable diff (`NoteTags` before `Notes`).
+`db.Context()`, `db.DB()` and `db.Tx(...)` keep working through the embedded
+`*data.Scope`.
+
+### 4.4 `data` after this slice
+
+| Exported, stays | Note |
+|---|---|
+| `DB`, `Open`, `Dialect`, `Close`, `QueryContext`, `QueryRowContext`, `ExecContext`, `Tx` | unchanged |
+| `Scope`, `With(ctx) *Scope`, `Tx`, `DB()`, `Context()` | unchanged |
+| `Scoped[M](s *Scope) *ScopedTable[M]` | **new**; the only way to bind a model |
+| `ScopedTable[M]`, `ScopedQuery[M]` | same methods, minus raw `Table()`/`Query()` |
+| `SchemaSQLFor(db, model)`, `All`, `One`, `Exec` | unchanged |
+| `Model`, `C[M]`, `R[M]`, `Col`, `Predicate`, `Sort`, `Rel` | unchanged |
+
+| Removed | Replacement |
+|---|---|
+| `(*DB).Table[M]()` | `data.Scoped[M](db.With(ctx))`, or `appdb.With` in an app |
+| `(*Scope).Table[M]()` | `data.Scoped[M](s)` |
+| `Table[M]`, `Query[M]` (exported) | unexported `table[M]`, `query[M]` |
+| `(*ScopedTable[M]).Table()` | `data.Scoped[M](s)` from the scope |
+| `(*ScopedQuery[M]).Query()` | the next call on the `ScopedQuery` |
+| `(*Table[M]).DDL`, `SchemaSQL` | `data.SchemaSQLFor(db, model)` |
+
+`Examples/notes_app`, `cmd/cozy/testdata/*`, `data` tests, `README`, `idioms.md`
+and ADR 0016 are rewritten to this table. Nothing else in the framework touches
+the removed entries.
+
+## 5. Generator rules
+
+### 5.1 Source of the model list
+
+The scan walks the app tree, parses each `.go` file, and keeps a struct that
+embeds `data.Model` with a table name in its `db:` tag. This is the scan
+`cmd/cozy/gen.go` already runs for `migrate new`; it gains the type name and the
+model's import path. Reflection is not used: generate time must not need a
+compiled app (and a tagged route file is not compiled at all).
+
+Recorded per model: table name, Go type name, import path, declaration file.
+
+### 5.2 Naming
+
+1. Take the table name from the embedded `data.Model` tag: `db:"note_tags"`.
+2. Split on `_`, upper-case the first rune of each part, join: `NoteTags`.
+3. `index` on the *first* rune only, so `db:"api"` → `Api` and `db:"api_keys"`
+   → `ApiKeys`. Acronym prettiness is not worth a table of special cases.
+4. The result must be a valid exported Go identifier. Tables that start with a
+   digit (`db:"2024_notes"`) fail with 6.2.
+
+### 5.3 Where the file goes
+
+`gen/appdb/db_gen.go`, package `appdb`, under the **app root** — the directory
+that holds `gen/` (the parent of `routes/` in the conventional layout, the
+module root for an app at the module root, and the app's own directory for an
+example nested inside a larger module). Fixed, not a flag, for two reasons:
+
+- The aggregate `gen/routes_gen.go` imports the route directories. If the handle
+  lived in `gen/`, every route directory would import `gen/` for the type and
+  the graph would cycle.
+- A route directory already imports the models package (the handler's own types
+  are there), so one more small package beside them is no new burden.
+
+The route generator needs the import path, so `Register`'s parameter type stays
+`*data.DB` and the adapter imports both `data` and `appdb`.
+
+### 5.4 Output
+
+- Header `// Code generated by cozy; DO NOT EDIT.`, then the package.
+- Imports: `context`, `data`, then one per model package, each aliased by its
+  package name. Deterministic order.
+- One field per model, sorted by field name; one line in `With`, same order.
+- `gofmt` applied by the writer, not by the template.
+- Regenerating twice produces byte-identical output.
+
+### 5.5 Generate step
+
+`cozy routes --gen` writes both artifacts: the route adapters (already) and
+`gen/appdb/db_gen.go`, from one model scan of the app root, so the accessor and
+the adapter cannot disagree about a model. `cozy generate db [DIR]` writes the
+handle alone, for an app that wires its handlers by hand. `cozy migrate new`
+uses the same scan to render SQL (section 8).
+
+The adapter also declares `bound` when a handler takes a form input: the
+`*form.Form[T]` for that input, so a POST body can check `bound.Valid()`, keep
+the raw values and re-render them with the field errors. A response handler may
+return `(core.Response, error)`; the adapter sends the error through `c.Error`.
+Both were added while migrating `examples/notes_app`.
+
+`assumption`: `cozy dev` does not regenerate yet (it never wrote route adapters
+either). A model added without a rerun leaves its accessor missing, which is a
+compile error naming the field. Wiring generation into the dev loop is its own
+slice.
+
+## 6. Edge cases and outcomes
+
+| # | Situation | Outcome |
+|---|---|---|
+| 6.1 | model with no `db:` table tag | not a model: no accessor, no DDL. Unchanged rule. |
+| 6.2 | table name that does not produce an exported identifier (`2024_notes`, `notes-v2`, `""`) | **error** at generate time: names the table, the file, and the fix ("rename the table to a Go-friendly snake_case name"). |
+| 6.3 | two models with the same table name | **error** naming both declarations. Today `findModels` silently dedupes by table name; that hides a real conflict. |
+| 6.4 | two tables that produce the same accessor (`a_b` and `aB` cannot both occur, but `api` and `API` can through a hand-edited tag) | **error** naming both tables and the accessor. No auto-suffix. |
+| 6.5 | accessor name collides with a promoted method of the handle (`Scope`, `DB`, `Context`, `Tx`, `With`) | **error** naming the table and the method. A field hides the promoted method, so allowing it would silently remove `db.Tx`. |
+| 6.6 | model declared in a package named `main` | **error**: an importable handle cannot import `package main`. Says to move models to a library package. |
+| 6.7 | model declared in a `_test.go` file | skipped. It is not part of the app. |
+| 6.8 | model declared in a file with a `cozygen` build tag | **error** naming the file: that file is never compiled, so the generated import would not build. |
+| 6.9 | model with a generic type parameter | **error**: accessors are generated for plain structs. |
+| 6.10 | two model packages with the same package name (`models` at two paths) | **error** naming both import paths; the author aliases by moving one. Never auto-suffixed. |
+| 6.11 | app with no models | `gen/appdb/db_gen.go` is still written: `DB` with only the embedded scope, and `With` that fills nothing. Every route adapter keeps the same shape. |
+| 6.12 | model renamed, generated file stale | compile error at the call site (`db.OldName undefined`) or at the import ("no such package"). Both name the fix. |
+| 6.13 | handler never touches `db` | unchanged from the route slice: `_ = db` keeps it legal. |
+| 6.14 | two models in the same package | one import, two fields. |
+| 6.15 | `db.Notes` used inside a `db.Tx(func(tx *data.Tx) error {...})` | **not supported**: the scoped table runs on `*sql.DB`, not on the tx. Same as today (`tx` work is raw `tx.ExecContext`). Section 9. |
+
+## 7. What leaves the call sites
+
+About 60 references to `Table[`:
+
+| Area | Files | Change |
+|---|---|---|
+| example apps | `examples/notes_app/{store,main_test}.go`, `examples/app/main_test.go` | store holds `*data.DB`; builds the handle per request |
+| CLI fixtures | `cmd/cozy/testdata/project{,-auth,-polls}/**` | same shape as an app |
+| `data` tests | `data/{data,model,convenience,scope,postgres_integration}_test.go` | internal tests use the unexported `table[M]`; external ones use `data.Scoped[M]` |
+| docs | `README.md`, `docs/idioms.md`, `docs/decisions/0016`, `AGENTS.md` | rewrite the entry-point prose and every example |
+
+`test/test.go` keeps its `SchemaSQLFor` helper; only its comment changes.
+
+## 8. Schema paths (checked 2026-12-11)
+
+The question was whether `cozy migrate new` and dev auto-migrate still reach
+schema once `Table[M]()` goes. They do, and neither ever used it:
+
+- **`cozy migrate new`** — `cmd/cozy/migrate.go` → `migrateNew` →
+  `findModels(srcDir)` in `cmd/cozy/gen.go`. This walks Go source, parses `db:`
+  tags with `go/ast`, and renders per-dialect SQL. It does not import or call
+  `data` at all. `migrate up` imports `data` only for `Open`, `Tx` and the raw
+  `ExecContext`/`QueryContext` used to record applied files.
+- **Dev auto-migrate** — `app/app.go:149` calls `data.SchemaSQLFor(cfg.DB, m)`
+  for each `cfg.Models`, which goes straight to `descFor` (reflection on the
+  model type). No table value is constructed.
+- **The only `Table[M]().SchemaSQL()` users are tests and a comment**:
+  `examples/app/main_test.go:30`, `cmd/cozy/testdata/project/main_test.go:30`,
+  `cmd/cozy/testdata/project-auth/main_test.go:30`, `test/test.go:13`. They move
+  to `data.SchemaSQLFor(db, &models.Note{})`.
+
+So schema generation needs no change in this slice. One thing to note for the
+future: `migrate new` derives SQL from source while auto-migrate derives it from
+the compiled type, so a build-tagged model is visible to one path and not the
+other. That gap exists today (6.8 closes it for accessors only) and is not part
+of this slice.
+
+## 9. Transactions and known limits
+
+`data.ScopedTable` runs on the handle's `*sql.DB`, so an accessor inside
+`db.Tx(func(tx *data.Tx) error {...})` would write outside the transaction. That
+is also true of the current shape, so nothing regresses:
+
+- Today: `db.Table[M]().Create(ctx, &m)` outside a tx; inside `db.Tx` you use
+  `tx.ExecContext` with raw SQL.
+- After: `db.Notes.Create(&m)` outside a tx; inside `db.Tx` you use
+  `tx.ExecContext` with raw SQL.
+
+Binding accessors to a transaction (`tx.Notes`) needs a table type that carries a
+`*data.Tx`, which is a separate slice. Until then, a handler that needs both a
+transaction and a fluent write uses raw SQL inside `db.Tx`.
+
+## 10. Test plan
+
+1. **Scanner/naming unit tests** (table → accessor, `_` → CamelCase, first rune
+   only), plus 6.2–6.10 as error tests with the message checked.
+2. **Emitter golden test**: two models in one package and one in another produce
+   the expected `db_gen.go`; a second run is byte-identical; `gofmt`-clean.
+3. **Empty-model test** (6.11): valid package, zero accessors.
+4. **Route adapter test**: the generated adapter declares
+   `db := appdb.With(appDB, c.R.Context())`, and the body text is unchanged.
+5. **Temp-module compile**: an app with `models.Note` and a route using
+   `db.Notes.Find(id)` builds, `go vet` passes, and the server answers
+   `GET /notes` with rows from a SQLite file.
+6. **Schema regression**: `cozy migrate new` in that temp app still writes
+   per-dialect SQL containing the `notes` table; `cozy dev` starts with
+   `AutoMigrate` and serves a listing.
+7. **Full gates** on the branch: `go build ./...`, `go vet ./...`,
+   `go test ./...`.
+
+## 11. Resolved and open items
+
+Resolved in review on 2026-12-11:
+
+- **Output path** — fixed `gen/appdb/`, no `-db-out` flag (5.3).
+- **Escape hatches** — `Table()`/`Query()` on the scoped types go; `Table[M]` and
+  `Query[M]` become internal. `data.Scoped[M]` is the only exported binder.
+
+Still open:
+
+- 5.2 step 3 (`Api` vs `API`) is cosmetic and reversible; `assumption`: first
+  rune only, revisit if an app has an acronym table.

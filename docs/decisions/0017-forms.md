@@ -17,7 +17,7 @@ f := form.Bind[Note](c)          // parse + coerce, collect raw strings
 if !f.Valid() {                  // tag rules -> model hook -> handler adds
     return c.Render(422, "home", &homeView{Notes: notes, Form: f})
 }
-s.db.Table[Note]().Create(c.R.Context(), &f.Value)
+data.Scoped[Note](s.db.With(c.R.Context())).Create(&f.Value)   // or db.Notes.Create(&f.Value) in a file route
 ```
 
 ```html

@@ -1,20 +1,18 @@
 //go:build cozygen
 
-// Package routes is generator input for cozy's file-route scanner (ADR 0024):
-// route files are parsed, not compiled as-is. The cozygen tag keeps this target
-// description out of normal builds until the generated adapters land.
+// Package routes is the app's home page. It forwards to the notes collection,
+// so the app has one canonical URL per page (ADR 0024). The file is generator
+// input; `cozy routes --gen` writes this package's adapter into the app copy
+// under gen/app/routes, which is what compiles.
 package routes
 
-// HomeView is the notes index view model (target DX). It will embed
-// core.Globals so templates can build URLs and render the CSRF field.
-type HomeView struct {
-	Notes []Note
-	Flash string
-}
+import (
+	"net/http"
 
-// Get renders the notes index.
-//
-//cozy:view home
-func Get() HomeView {
-	return HomeView{}
+	"github.com/lalithaar/cozy-mug/core"
+)
+
+// Get sends the home URL to the notes collection.
+func Get() core.Response {
+	return core.Redirect(http.StatusSeeOther, "/notes")
 }

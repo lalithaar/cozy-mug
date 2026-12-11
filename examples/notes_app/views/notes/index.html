@@ -2,7 +2,8 @@
 {{define "content"}}
 <h1>Notes</h1>
 {{range .Values.flash}}<p class="flash flash-{{.Level}}">{{.Text}}</p>{{end}}
-<form method="post" action="{{.URL "notes.create"}}">
+{{with .Form}}{{if .Errors ""}}{{range .Errors ""}}<p class="error">{{.}}</p>{{end}}{{end}}{{end}}
+<form method="post" action="/notes">
   {{.CSRF}}
   <div class="field">
     <label for="title">Title</label>
@@ -20,8 +21,8 @@
 <ul class="notes">
 {{range $i, $n := .Notes}}
   <li class="{{cycle $i "odd" "even"}}">
-    {{counter $i}}. <a href="{{$.URL "note" "id" $n.ID}}">{{$n.Title}}</a>
-    <form method="post" action="{{$.URL "notes.delete" "id" $n.ID}}" class="inline">
+    {{counter $i}}. <a href="/notes/{{$n.ID}}">{{$n.Title}}</a>
+    <form method="post" action="/notes/{{$n.ID}}" class="inline">
       {{$.CSRF}}
       <button type="submit" class="link">Delete</button>
     </form>

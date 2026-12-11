@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
+	"github.com/lalithaar/cozy-mug/internal/appgen"
 	"github.com/lalithaar/cozy-mug/internal/routegen"
 )
 
@@ -85,27 +87,108 @@ func writeRoutes(dir, out, module, pkg string, routes []routegen.Route) error {
 	if out == "" {
 		out = filepath.Join(filepath.Dir(absDir), "gen", "routes_gen.go")
 	}
+	out, err = filepath.Abs(out)
+	if err != nil {
+		return err
+	}
 
-	aggregate, copies, err := routegen.Emit(routes, routegen.Options{
-		Module:    modPath,
-		RoutesDir: relDir,
-		Package:   pkg,
+	// The app root holds gen/: the parent of routes/ for a conventional layout,
+	// or the grandparent of an explicit --out. The copy and the handle live under
+	// it, so an example nested in a bigger module writes its own gen/.
+	appRoot := filepath.Dir(filepath.Dir(out))
+	genRoot := filepath.Dir(out)
+	relApp, err := filepath.Rel(modRoot, appRoot)
+	if err != nil {
+		return err
+	}
+	appRel := filepath.ToSlash(relApp)
+	if appRel == "." {
+		appRel = ""
+	}
+	routesRel, err := filepath.Rel(appRoot, absDir)
+	if err != nil {
+		return err
+	}
+	routesRel = filepath.ToSlash(routesRel)
+	if routesRel == ".." || strings.HasPrefix(routesRel, "../") {
+		return fmt.Errorf("routes dir %s is outside the app root %s (the copy under gen/app mirrors the app root)", absDir, appRoot)
+	}
+
+	handlePath := strings.TrimSuffix(modPath, "/")
+	if appRel != "" {
+		handlePath += "/" + appRel
+	}
+	handlePath += "/" + routegen.HandleDir
+
+	copy := appCopy{
+		appRoot:   appRoot,
+		genRoot:   genRoot,
+		module:    modPath,
+		appRel:    appRel,
+		dirName:   "app",
+		routesRel: routesRel,
+	}
+
+	// One model scan feeds both artifacts: the data handle the adapters use and
+	// (elsewhere) the migration SQL. Write the handle first so a name clash
+	// stops the run before any route file changes. The handle names the copy's
+	// model packages, so a handler body and the handle agree on the model type.
+	models, err := appgen.Scan(appRoot)
+	if err != nil {
+		return err
+	}
+	handle, err := appgen.WriteWith(appRoot, models, func(p string) string {
+		if np, ok := copy.rewriteImport(p); ok {
+			return np
+		}
+		return p
 	})
 	if err != nil {
 		return err
 	}
-	// Per-directory files first: each holds the adapter closures for its own
-	// routes, in the route package.
-	for _, c := range copies {
-		path := filepath.Join(absDir, filepath.FromSlash(c.Path))
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			return err
-		}
-		if err := os.WriteFile(path, c.Src, 0o644); err != nil {
-			return err
-		}
-		fmt.Printf("generated %s\n", filepath.ToSlash(path))
+	fmt.Printf("generated %s\n", filepath.ToSlash(handle))
+
+	aggregate, copies, err := routegen.Emit(routes, routegen.Options{
+		Module:         modPath,
+		RoutesDir:      relDir,
+		Package:        pkg,
+		HandlePath:     handlePath,
+		CopyImportRoot: copy.genPrefix() + "/" + routesRel,
+		RewriteImport: func(p string) string {
+			if np, ok := copy.rewriteImport(p); ok {
+				return np
+			}
+			return p
+		},
+	})
+	if err != nil {
+		return err
 	}
+	copy.copies = copies
+	for _, r := range routes {
+		copy.inputs = append(copy.inputs, path.Join(routesRel, r.File))
+	}
+
+	// Rebuild the app copy: every hand-written file, with the app's own imports
+	// pointed at the copy and one adapter per route directory. Nothing is written
+	// into the source tree.
+	written, err := writeAppCopy(copy)
+	if err != nil {
+		return err
+	}
+	for _, w := range written {
+		fmt.Printf("generated %s\n", filepath.ToSlash(w))
+	}
+
+	// The old shape wrote the adapters beside the handlers; remove them so the
+	// source tree does not hold generated code.
+	for _, c := range copies {
+		stale := filepath.Join(absDir, filepath.FromSlash(c.Path))
+		if err := os.Remove(stale); err == nil {
+			fmt.Printf("removed stale %s\n", filepath.ToSlash(stale))
+		}
+	}
+
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return err
 	}

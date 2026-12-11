@@ -32,15 +32,15 @@ type Question struct {
 
 // Choice is one answer choice for a question.
 type Choice struct {
-	data.Model   `db:"choices"`
-	ID           int64     `db:"id auto"`
-	QuestionID   int64     `db:"question_id" required:""`
-	ChoiceText   string    `db:"choice_text" required:""`
-	Votes        int64     `db:"votes"`
-	Question     *Question `db:"ref:question_id"`
-	CreatedAt    time.Time `db:"created_at"`
-	UpdatedAt    time.Time `db:"updated_at"`
-	Version      int64     `db:"version"`
+	data.Model `db:"choices"`
+	ID         int64     `db:"id auto"`
+	QuestionID int64     `db:"question_id" required:""`
+	ChoiceText string    `db:"choice_text" required:""`
+	Votes      int64     `db:"votes"`
+	Question   *Question `db:"ref:question_id"`
+	CreatedAt  time.Time `db:"created_at"`
+	UpdatedAt  time.Time `db:"updated_at"`
+	Version    int64     `db:"version"`
 }
 
 // Column tokens for compile-checked queries.
@@ -57,10 +57,10 @@ var (
 	choiceCols = struct {
 		ID, QuestionID, ChoiceText, Votes data.Col
 	}{
-		ID:          data.C[Choice]("id"),
-		QuestionID:  data.C[Choice]("question_id"),
-		ChoiceText:  data.C[Choice]("choice_text"),
-		Votes:       data.C[Choice]("votes"),
+		ID:         data.C[Choice]("id"),
+		QuestionID: data.C[Choice]("question_id"),
+		ChoiceText: data.C[Choice]("choice_text"),
+		Votes:      data.C[Choice]("votes"),
 	}
 )
 
@@ -76,7 +76,7 @@ func NewStore(db *data.DB, uploads *upload.Local) *Store {
 
 // Seed ensures there is at least one question in the database.
 func (s *Store) Seed(ctx context.Context) error {
-	n, err := s.db.Table[Question]().Count(ctx)
+	n, err := data.Scoped[Question](s.db.With(ctx)).Count()
 	if err != nil {
 		return err
 	}
@@ -84,12 +84,12 @@ func (s *Store) Seed(ctx context.Context) error {
 		return nil
 	}
 	q := &Question{QuestionText: "What is your favorite programming language?"}
-	if err := s.db.Table[Question]().Create(ctx, q); err != nil {
+	if err := data.Scoped[Question](s.db.With(ctx)).Create(q); err != nil {
 		return err
 	}
 	for _, text := range []string{"Go", "Python", "JavaScript", "Rust"} {
 		c := &Choice{QuestionID: q.ID, ChoiceText: text}
-		if err := s.db.Table[Choice]().Create(ctx, c); err != nil {
+		if err := data.Scoped[Choice](s.db.With(ctx)).Create(c); err != nil {
 			return err
 		}
 	}
@@ -110,7 +110,7 @@ func (s *Store) Register(r *router.Router) {
 
 // index lists the latest questions.
 func (s *Store) index(c *core.Context) core.Response {
-	questions, err := s.db.Table[Question]().OrderBy(questionCols.ID.Desc()).All(c.R.Context())
+	questions, err := data.Scoped[Question](s.db.With(c.R.Context())).OrderBy(questionCols.ID.Desc()).All()
 	if err != nil {
 		return c.Error(err)
 	}
@@ -125,7 +125,7 @@ func (s *Store) detail(c *core.Context) core.Response {
 	if err != nil {
 		return c.Error(core.NotFound(err))
 	}
-	q, err := s.db.Table[Question]().Where(questionCols.ID.Eq(id)).With(data.R[Question]("Choices")).One(c.R.Context())
+	q, err := data.Scoped[Question](s.db.With(c.R.Context())).Where(questionCols.ID.Eq(id)).With(data.R[Question]("Choices")).One()
 	if err != nil {
 		return c.Error(err)
 	}
@@ -144,7 +144,7 @@ func (s *Store) vote(c *core.Context) core.Response {
 	if err != nil || choiceID == 0 {
 		return c.Error(core.BadRequest(fmt.Errorf("no choice selected")))
 	}
-	ch, err := s.db.Table[Choice]().Where(choiceCols.ID.Eq(choiceID)).One(c.R.Context())
+	ch, err := data.Scoped[Choice](s.db.With(c.R.Context())).Where(choiceCols.ID.Eq(choiceID)).One()
 	if err != nil {
 		return c.Error(err)
 	}
@@ -152,7 +152,7 @@ func (s *Store) vote(c *core.Context) core.Response {
 		return c.Error(core.BadRequest(fmt.Errorf("choice does not belong to this question")))
 	}
 	ch.Votes++
-	if err := s.db.Table[Choice]().Update(c.R.Context(), &ch); err != nil {
+	if err := data.Scoped[Choice](s.db.With(c.R.Context())).Update(&ch); err != nil {
 		return c.Error(err)
 	}
 	sess := session.From(c)
@@ -168,7 +168,7 @@ func (s *Store) results(c *core.Context) core.Response {
 	if err != nil {
 		return c.Error(core.NotFound(err))
 	}
-	q, err := s.db.Table[Question]().Where(questionCols.ID.Eq(id)).With(data.R[Question]("Choices")).One(c.R.Context())
+	q, err := data.Scoped[Question](s.db.With(c.R.Context())).Where(questionCols.ID.Eq(id)).With(data.R[Question]("Choices")).One()
 	if err != nil {
 		return c.Error(err)
 	}

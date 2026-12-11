@@ -5,12 +5,13 @@ import "context"
 // Scope binds a *DB to one request's context so handlers can run data calls
 // without threading ctx through every argument:
 //
-//	notes, err := db.With(c.R.Context()).Table[Note]().OrderBy(NoteCols.ID.Asc()).All()
+//	notes, err := data.Scoped[Note](db.With(c.R.Context())).OrderBy(NoteCols.ID.Asc()).All()
 //
 // It is the explicit request-scope primitive: the context is captured once (from
-// the live request) and carried by the scoped Table/Query, so cancellation and
+// the live request) and carried by the scoped table/query, so cancellation and
 // deadlines reach every statement. Create one per request; never store it in a
-// package-level variable.
+// package-level variable. An app usually gets its scope from the generated
+// handle instead: db := appdb.With(appDB, c.R.Context()).
 type Scope struct {
 	db  *DB
 	ctx context.Context
@@ -32,23 +33,23 @@ func (s *Scope) DB() *DB { return s.db }
 // Context returns the bound request context.
 func (s *Scope) Context() context.Context { return s.ctx }
 
-// Table returns a context-bound table for model M.
-func (s *Scope) Table[M any]() *ScopedTable[M] {
-	return &ScopedTable[M]{t: s.db.Table[M](), s: s}
+// Scoped binds model M to s and returns its context-bound table. It is the only
+// exported way to bind a model; the generated handle (db.Notes) is a field of
+// this type (docs/specs/20261211-design-db-accessor.md).
+func Scoped[M any](s *Scope) *ScopedTable[M] {
+	return &ScopedTable[M]{t: s.db.table[M](), s: s}
 }
 
 // Tx runs fn in a transaction bound to the scope's context.
 func (s *Scope) Tx(fn func(*Tx) error) error { return s.db.Tx(s.ctx, fn) }
 
-// ScopedTable is a Table[M] with its context already bound. Every method mirrors
-// the context-taking Table API but drops the ctx argument.
+// ScopedTable is a model's table with its context already bound. Every method is
+// the ctx-taking core API with the ctx argument dropped. Generated handles hold
+// one of these per model (db.Notes, db.NoteTags).
 type ScopedTable[M any] struct {
-	t *Table[M]
+	t *table[M]
 	s *Scope
 }
-
-// Table returns the unbound table for callers that need the raw API (e.g. Tx).
-func (t *ScopedTable[M]) Table() *Table[M] { return t.t }
 
 func (t *ScopedTable[M]) Where(preds ...Predicate) *ScopedQuery[M] {
 	return &ScopedQuery[M]{q: t.t.Where(preds...), s: t.s}
@@ -58,7 +59,7 @@ func (t *ScopedTable[M]) OrderBy(sorts ...Sort) *ScopedQuery[M] {
 	return &ScopedQuery[M]{q: t.t.OrderBy(sorts...), s: t.s}
 }
 
-func (t *ScopedTable[M]) all() *Query[M] { return &Query[M]{t: t.t, limit: -1} }
+func (t *ScopedTable[M]) all() *query[M] { return &query[M]{t: t.t, limit: -1} }
 
 func (t *ScopedTable[M]) All() ([]M, error)                { return t.all().All(t.s.ctx) }
 func (t *ScopedTable[M]) One() (M, error)                  { return t.all().One(t.s.ctx) }
@@ -80,14 +81,11 @@ func (t *ScopedTable[M]) Page(page, per int) ([]M, int64, error) {
 	return t.all().Page(t.s.ctx, page, per)
 }
 
-// ScopedQuery is a Query[M] with its context already bound.
+// ScopedQuery is a query[M] with its context already bound.
 type ScopedQuery[M any] struct {
-	q *Query[M]
+	q *query[M]
 	s *Scope
 }
-
-// Query returns the unbound query for callers that need the raw API.
-func (q *ScopedQuery[M]) Query() *Query[M] { return q.q }
 
 func (q *ScopedQuery[M]) Where(preds ...Predicate) *ScopedQuery[M] {
 	return &ScopedQuery[M]{q: q.q.Where(preds...), s: q.s}

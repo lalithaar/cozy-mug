@@ -45,7 +45,7 @@ func TestPostgresDataLayer(t *testing.T) {
 	}
 	for _, fn := range []func() error{
 		func() error {
-			stmts, err := db.Table[Author]().SchemaSQL()
+			stmts, err := data.SchemaSQLFor(db, &Author{})
 			if err != nil {
 				return err
 			}
@@ -57,7 +57,7 @@ func TestPostgresDataLayer(t *testing.T) {
 			return nil
 		},
 		func() error {
-			stmts, err := db.Table[Post]().SchemaSQL()
+			stmts, err := data.SchemaSQLFor(db, &Post{})
 			if err != nil {
 				return err
 			}
@@ -69,7 +69,7 @@ func TestPostgresDataLayer(t *testing.T) {
 			return nil
 		},
 		func() error {
-			stmts, err := db.Table[Comment]().SchemaSQL()
+			stmts, err := data.SchemaSQLFor(db, &Comment{})
 			if err != nil {
 				return err
 			}
@@ -88,18 +88,18 @@ func TestPostgresDataLayer(t *testing.T) {
 
 	// Create + back-fill + timestamps
 	ada := &Author{Name: "Ada"}
-	if err := db.Table[Author]().Create(ctx, ada); err != nil {
+	if err := data.Scoped[Author](db.With(ctx)).Create(ada); err != nil {
 		t.Fatalf("create author: %v", err)
 	}
 	p := &Post{Title: "First", Body: nil, AuthorID: ada.ID}
-	if err := db.Table[Post]().Create(ctx, p); err != nil {
+	if err := data.Scoped[Post](db.With(ctx)).Create(p); err != nil {
 		t.Fatalf("create post: %v", err)
 	}
 	if p.ID == 0 || p.Version != 1 || p.CreatedAt.IsZero() {
 		t.Fatalf("create back-fill wrong: %+v", p)
 	}
 
-	got, err := db.Table[Post]().Where(toc.ID.Eq(p.ID)).One(ctx)
+	got, err := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(p.ID)).One()
 	if err != nil || got.Title != "First" {
 		t.Fatalf("one: %+v %v", got, err)
 	}
@@ -107,30 +107,30 @@ func TestPostgresDataLayer(t *testing.T) {
 	// Nullable column
 	txt := "hello"
 	pp := &Post{Title: "t", Body: &txt, AuthorID: ada.ID}
-	if err := db.Table[Post]().Create(ctx, pp); err != nil {
+	if err := data.Scoped[Post](db.With(ctx)).Create(pp); err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := db.Table[Post]().Where(toc.ID.Eq(pp.ID)).One(ctx)
+	loaded, err := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(pp.ID)).One()
 	if err != nil || loaded.Body == nil || *loaded.Body != "hello" {
 		t.Fatalf("nullable: %+v %v", loaded.Body, err)
 	}
 
 	// Predicate vocabulary + count
-	db.Table[Post]().Create(ctx, &Post{Title: "post", Body: nil, AuthorID: ada.ID})
-	n, err := db.Table[Post]().Count(ctx)
+	data.Scoped[Post](db.With(ctx)).Create(&Post{Title: "post", Body: nil, AuthorID: ada.ID})
+	n, err := data.Scoped[Post](db.With(ctx)).Count()
 	if err != nil || n < 3 {
 		t.Fatalf("count = %d, %v", n, err)
 	}
 
 	// Optimistic lock conflict
-	a, _ := db.Table[Post]().Where(toc.ID.Eq(p.ID)).One(ctx)
-	b, _ := db.Table[Post]().Where(toc.ID.Eq(p.ID)).One(ctx)
+	a, _ := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(p.ID)).One()
+	b, _ := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(p.ID)).One()
 	a.Title = "from A"
-	if err := db.Table[Post]().Update(ctx, &a); err != nil {
+	if err := data.Scoped[Post](db.With(ctx)).Update(&a); err != nil {
 		t.Fatalf("update A: %v", err)
 	}
 	b.Title = "from B"
-	err = db.Table[Post]().Update(ctx, &b)
+	err = data.Scoped[Post](db.With(ctx)).Update(&b)
 	var he *core.HTTPError
 	if !errors.As(err, &he) || he.Status != 409 {
 		t.Fatalf("conflict: want 409, got %v", err)
@@ -138,19 +138,19 @@ func TestPostgresDataLayer(t *testing.T) {
 
 	// Relation eager loading
 	cmt := &Comment{PostID: p.ID, Text: "nice"}
-	if err := db.Table[Comment]().Create(ctx, cmt); err != nil {
+	if err := data.Scoped[Comment](db.With(ctx)).Create(cmt); err != nil {
 		t.Fatal(err)
 	}
-	posts, err := db.Table[Post]().Where(toc.ID.Eq(p.ID)).With(toc.Comments).One(ctx)
+	posts, err := data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(p.ID)).With(toc.Comments).One()
 	if err != nil || len(posts.Comments) != 1 {
 		t.Fatalf("relation: %+v %v", posts.Comments, err)
 	}
 
 	// Delete + not found
-	if err := db.Table[Post]().Delete(ctx, &a); err != nil {
+	if err := data.Scoped[Post](db.With(ctx)).Delete(&a); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	_, err = db.Table[Post]().Where(toc.ID.Eq(a.ID)).One(ctx)
+	_, err = data.Scoped[Post](db.With(ctx)).Where(toc.ID.Eq(a.ID)).One()
 	if !errors.As(err, &he) || he.Status != 404 {
 		t.Fatalf("not found: %v", err)
 	}

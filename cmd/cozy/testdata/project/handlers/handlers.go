@@ -52,7 +52,7 @@ func NewStore(db *data.DB) *Store { return &Store{db: db} }
 // Seed inserts the example's demo notes when the notes table is empty. It
 // assumes the table already exists — schema comes from migrations.
 func (s *Store) Seed(ctx context.Context) error {
-	n, err := s.db.Table[Note]().Count(ctx)
+	n, err := data.Scoped[Note](s.db.With(ctx)).Count()
 	if err != nil {
 		return err
 	}
@@ -64,7 +64,7 @@ func (s *Store) Seed(ctx context.Context) error {
 		{Title: "First note", Body: "Hello from the cozy-mug example."},
 		{Title: "Second note", Body: "Frugal and server-rendered.\nNo build step."},
 	} {
-		if err := s.db.Table[Note]().Create(ctx, &m); err != nil {
+		if err := data.Scoped[Note](s.db.With(ctx)).Create(&m); err != nil {
 			return err
 		}
 	}
@@ -120,7 +120,7 @@ func (s *Store) createNote(c *core.Context) core.Response {
 	if strings.TrimSpace(n.Body) != n.Body {
 		n.Body = strings.TrimSpace(n.Body)
 	}
-	if err := s.db.Table[Note]().Create(c.R.Context(), &n); err != nil {
+	if err := data.Scoped[Note](s.db.With(c.R.Context())).Create(&n); err != nil {
 		f.AddError("", "Could not save the note.")
 		notes, _ := s.allNotes(c.R.Context())
 		return c.Render(http.StatusUnprocessableEntity, "home", &homeView{Notes: notes, Form: f})
@@ -170,12 +170,12 @@ func flash(c *core.Context) map[string]any {
 // allNotes and noteByID are loaders: plain Go returning status-aware errors,
 // never writing a response and never panicking (0007).
 func (s *Store) allNotes(ctx context.Context) ([]Note, error) {
-	return s.db.Table[Note]().OrderBy(noteCols.ID.Asc()).All(ctx)
+	return data.Scoped[Note](s.db.With(ctx)).OrderBy(noteCols.ID.Asc()).All()
 }
 
 func (s *Store) noteByID(ctx context.Context, id int64) (Note, error) {
 	// One maps a missing row to core.NotFound, so a bad id renders the 404.
-	return s.db.Table[Note]().Where(noteCols.ID.Eq(id)).One(ctx)
+	return data.Scoped[Note](s.db.With(ctx)).Where(noteCols.ID.Eq(id)).One()
 }
 
 // withExampleHeader tags the /notes group's responses; it shows group middleware.

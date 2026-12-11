@@ -15,6 +15,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/lalithaar/cozy-mug/internal/appgen"
 )
 
 // runGenerate handles `cozy generate <subcommand>`.
@@ -27,9 +29,31 @@ func runGenerate(args []string) error {
 		return runGenerateModel(args[1:])
 	case "scaffold":
 		return runGenerateScaffold(args[1:])
+	case "db":
+		return runGenerateDB(args[1:])
 	default:
-		return fmt.Errorf("unknown generate subcommand %q (want model|scaffold)", args[0])
+		return fmt.Errorf("unknown generate subcommand %q (want model|scaffold|db)", args[0])
 	}
+}
+
+// runGenerateDB writes the per-request data handle (gen/appdb/db_gen.go) from
+// the models in the module. `cozy routes --gen` and `cozy dev` write the same
+// file; this subcommand is for an app that wires its handlers by hand.
+func runGenerateDB(args []string) error {
+	dir := "."
+	if len(args) > 0 {
+		dir = args[0]
+	}
+	models, err := appgen.Scan(dir)
+	if err != nil {
+		return err
+	}
+	path, err := appgen.Write(dir, models)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("generated %s (%d models)\n", path, len(models))
+	return nil
 }
 
 // colSpecFrom parses a single "name:type" column spec (or the older
@@ -63,11 +87,11 @@ func colSpecFrom(spec string) (colSpec, error) {
 	}
 
 	return colSpec{
-		name:   name,
-		expr:   expr,
-		auto:   flags["auto"],
-		index:  flags["index"],
-		unique: flags["unique"],
+		Name:   name,
+		Expr:   expr,
+		Auto:   flags["auto"],
+		Index:  flags["index"],
+		Unique: flags["unique"],
 	}, nil
 }
 
@@ -112,7 +136,7 @@ func runGenerateModel(args []string) error {
 		if err != nil {
 			return err
 		}
-		if cs.name == "id" && cs.auto {
+		if cs.Name == "id" && cs.Auto {
 			hasID = true
 		}
 		cols = append(cols, cs)
@@ -120,17 +144,17 @@ func runGenerateModel(args []string) error {
 	if !hasID {
 		// prepend an auto id primary key
 		idExpr, _ := goTypeExpr("int")
-		cols = append([]colSpec{{name: "id", expr: idExpr, auto: true}}, cols...)
+		cols = append([]colSpec{{Name: "id", Expr: idExpr, Auto: true}}, cols...)
 	}
 	// always add maintained timestamps + version
 	tsExpr, _ := goTypeExpr("time")
 	cols = append(cols,
-		colSpec{name: "created_at", expr: tsExpr},
-		colSpec{name: "updated_at", expr: tsExpr},
-		colSpec{name: "version", expr: &ast.Ident{Name: "int64"}},
+		colSpec{Name: "created_at", Expr: tsExpr},
+		colSpec{Name: "updated_at", Expr: tsExpr},
+		colSpec{Name: "version", Expr: &ast.Ident{Name: "int64"}},
 	)
 
-	specs := []modelSpec{{table: table, cols: cols}}
+	specs := []modelSpec{{Table: table, Cols: cols}}
 
 	// write migration files
 	n := nextNumber("migrations")
@@ -192,11 +216,11 @@ func writeModelFile(path, name, table string, cols []colSpec) error {
 	b.WriteString("\tID        int64     `db:\"id auto\"`\n")
 	skip := map[string]bool{"id": true, "created_at": true, "updated_at": true, "version": true}
 	for _, c := range cols {
-		if skip[c.name] {
+		if skip[c.Name] {
 			continue
 		}
-		goType := goTypeString(c.expr)
-		b.WriteString(fmt.Sprintf("\t%s %s `db:\"%s\"`\n", exportIdent(c.name), goType, c.name))
+		goType := goTypeString(c.Expr)
+		b.WriteString(fmt.Sprintf("\t%s %s `db:\"%s\"`\n", exportIdent(c.Name), goType, c.Name))
 	}
 	b.WriteString("\tCreatedAt time.Time `db:\"created_at\"`\n")
 	b.WriteString("\tUpdatedAt time.Time `db:\"updated_at\"`\n")
@@ -204,18 +228,18 @@ func writeModelFile(path, name, table string, cols []colSpec) error {
 	b.WriteString("}\n\n")
 	b.WriteString(fmt.Sprintf("var %sCols = struct {\n\tID data.Col\n", name))
 	for _, c := range cols {
-		if skip[c.name] {
+		if skip[c.Name] {
 			continue
 		}
-		b.WriteString(fmt.Sprintf("\t%s data.Col\n", exportIdent(c.name)))
+		b.WriteString(fmt.Sprintf("\t%s data.Col\n", exportIdent(c.Name)))
 	}
 	b.WriteString("\tCreatedAt data.Col\n\tUpdatedAt data.Col\n\tVersion data.Col\n")
 	b.WriteString(fmt.Sprintf("}{\n\tID: data.C[%s](\"id\"),\n", name))
 	for _, c := range cols {
-		if skip[c.name] {
+		if skip[c.Name] {
 			continue
 		}
-		b.WriteString(fmt.Sprintf("\t%s: data.C[%s](\"%s\"),\n", exportIdent(c.name), name, c.name))
+		b.WriteString(fmt.Sprintf("\t%s: data.C[%s](\"%s\"),\n", exportIdent(c.Name), name, c.Name))
 	}
 	b.WriteString(fmt.Sprintf("\tCreatedAt: data.C[%s](\"created_at\"),\n\tUpdatedAt: data.C[%s](\"updated_at\"),\n\tVersion: data.C[%s](\"version\"),\n}\n", name, name, name))
 	return os.WriteFile(path, []byte(b.String()), 0o644)

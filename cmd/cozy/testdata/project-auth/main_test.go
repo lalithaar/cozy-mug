@@ -27,7 +27,7 @@ func newApp(t *testing.T) http.Handler {
 	t.Cleanup(func() { _ = db.Close() })
 
 	store := handlers.NewStore(db)
-	stmts, err := db.Table[handlers.Note]().SchemaSQL()
+	stmts, err := data.SchemaSQLFor(db, &handlers.Note{})
 	if err != nil {
 		t.Fatalf("schema: %v", err)
 	}

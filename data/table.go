@@ -9,30 +9,29 @@ import (
 	"github.com/lalithaar/cozy-mug/core"
 )
 
-// Table is the query/CUD entry point for a model: db.Table[Post](). It derives
-// the model's schema from its declaration at first use and caches it. There is
-// no per-model generated method (Go has no external receivers), so the table is
-// reached via one generic call — the generated tokens keep the columns checked.
-type Table[M any] struct {
+// table is the unbound query/CUD core for one model. It is not exported: app
+// code reaches a model through the generated handle (db.Notes) or, in a hand-
+// wired app, through data.Scoped[M](scope).
+type table[M any] struct {
 	db   *DB
 	desc *modelDesc
 }
 
-// Table binds model M to a DB handle. Descriptor errors (missing table tag, a
+// table binds model M to a DB handle. Descriptor errors (missing table tag, a
 // model-typed field without db:"ref:...") panic here — they are static model
 // mistakes and fail loud (0007).
-func (db *DB) Table[M any]() *Table[M] {
+func (db *DB) table[M any]() *table[M] {
 	desc, err := descFor(reflect.TypeOf((*M)(nil)).Elem())
 	if err != nil {
 		panic(err)
 	}
-	return &Table[M]{db: db, desc: desc}
+	return &table[M]{db: db, desc: desc}
 }
 
-// Query is an immutable, partially-built select over a model. Every method
-// returns a new Query, so a base query can be reused with different limits.
-type Query[M any] struct {
-	t      *Table[M]
+// query is an immutable, partially-built select over a model. Every method
+// returns a new query, so a base query can be reused with different limits.
+type query[M any] struct {
+	t      *table[M]
 	preds  []Predicate
 	sorts  []Sort
 	limit  int // -1 = no limit
@@ -40,52 +39,52 @@ type Query[M any] struct {
 	withs  []Rel
 }
 
-func (t *Table[M]) Where(preds ...Predicate) *Query[M] {
-	return (&Query[M]{t: t, limit: -1}).Where(preds...)
+func (t *table[M]) Where(preds ...Predicate) *query[M] {
+	return (&query[M]{t: t, limit: -1}).Where(preds...)
 }
 
-// OrderBy and Page/Count conveniences: the first step of a chain is a Table;
-// the rest of the pipe is a Query.
-func (t *Table[M]) OrderBy(sorts ...Sort) *Query[M] {
-	return (&Query[M]{t: t, limit: -1}).OrderBy(sorts...)
+// OrderBy and Page/Count conveniences: the first step of a chain is a table;
+// the rest of the pipe is a query.
+func (t *table[M]) OrderBy(sorts ...Sort) *query[M] {
+	return (&query[M]{t: t, limit: -1}).OrderBy(sorts...)
 }
 
 // Count returns the number of rows in the table.
-func (t *Table[M]) Count(ctx context.Context) (int64, error) {
-	return (&Query[M]{t: t, limit: -1}).Count(ctx)
+func (t *table[M]) Count(ctx context.Context) (int64, error) {
+	return (&query[M]{t: t, limit: -1}).Count(ctx)
 }
 
-func (q *Query[M]) Where(preds ...Predicate) *Query[M] {
+func (q *query[M]) Where(preds ...Predicate) *query[M] {
 	c := q.clone()
 	c.preds = append(append([]Predicate{}, q.preds...), preds...)
 	return c
 }
 
-func (q *Query[M]) OrderBy(sorts ...Sort) *Query[M] {
+func (q *query[M]) OrderBy(sorts ...Sort) *query[M] {
 	c := q.clone()
 	c.sorts = append(append([]Sort{}, q.sorts...), sorts...)
 	return c
 }
 
-func (q *Query[M]) Limit(n int) *Query[M]  { c := q.clone(); c.limit = n; return c }
-func (q *Query[M]) Offset(n int) *Query[M] { c := q.clone(); c.offset = n; return c }
+func (q *query[M]) Limit(n int) *query[M]  { c := q.clone(); c.limit = n; return c }
+func (q *query[M]) Offset(n int) *query[M] { c := q.clone(); c.offset = n; return c }
 
 // With eagerly batch-loads the named relations (0016): one extra query per
 // relation, no lazy N+1. Only top-level relations are loaded in this pass.
-func (q *Query[M]) With(rels ...Rel) *Query[M] {
+func (q *query[M]) With(rels ...Rel) *query[M] {
 	c := q.clone()
 	c.withs = append(append([]Rel{}, q.withs...), rels...)
 	return c
 }
 
-func (q *Query[M]) clone() *Query[M] {
-	return &Query[M]{t: q.t, preds: q.preds, sorts: q.sorts, limit: q.limit, offset: q.offset, withs: q.withs}
+func (q *query[M]) clone() *query[M] {
+	return &query[M]{t: q.t, preds: q.preds, sorts: q.sorts, limit: q.limit, offset: q.offset, withs: q.withs}
 }
 
 // defaultWiths returns the relations to eager-load. When the caller specified
 // .With(...) they take full control; otherwise every declared belongs-to (*Child)
 // relation is returned for batch loading (P4).
-func (q *Query[M]) defaultWiths() []Rel {
+func (q *query[M]) defaultWiths() []Rel {
 	if len(q.withs) > 0 {
 		return q.withs
 	}
@@ -100,7 +99,7 @@ func (q *Query[M]) defaultWiths() []Rel {
 
 // All returns every matching row (empty, non-nil slice when none) with any
 // requested relations loaded.
-func (q *Query[M]) All(ctx context.Context) ([]M, error) {
+func (q *query[M]) All(ctx context.Context) ([]M, error) {
 	sql, args, err := q.build(false)
 	if err != nil {
 		return nil, err
@@ -139,7 +138,7 @@ func (q *Query[M]) All(ctx context.Context) ([]M, error) {
 
 // One returns the first matching row, or core.NotFound when there are none so a
 // loader can hand it straight to c.Error (errors 0007).
-func (q *Query[M]) One(ctx context.Context) (M, error) {
+func (q *query[M]) One(ctx context.Context) (M, error) {
 	var zero M
 	sql, args, err := q.build(true)
 	if err != nil {
@@ -174,7 +173,7 @@ func (q *Query[M]) One(ctx context.Context) (M, error) {
 }
 
 // Count returns the number of matching rows (no ORDER BY / paging).
-func (q *Query[M]) Count(ctx context.Context) (int64, error) {
+func (q *query[M]) Count(ctx context.Context) (int64, error) {
 	sql, args, err := q.countSQL()
 	if err != nil {
 		return 0, err
@@ -189,7 +188,7 @@ func (q *Query[M]) Count(ctx context.Context) (int64, error) {
 // Page returns one page of rows plus the total count of matching rows — the
 // two numbers a listing page + pagination links need (0016 F8). per <= 0 is
 // treated as no limit.
-func (q *Query[M]) Page(ctx context.Context, page, per int) ([]M, int64, error) {
+func (q *query[M]) Page(ctx context.Context, page, per int) ([]M, int64, error) {
 	if page < 1 {
 		page = 1
 	}
@@ -248,7 +247,7 @@ func colList(desc *modelDesc) string {
 }
 
 // build compiles the select. one adds LIMIT 1.
-func (q *Query[M]) build(one bool) (string, []any, error) {
+func (q *query[M]) build(one bool) (string, []any, error) {
 	desc := q.t.desc
 	w := newSQLW(q.t.db.Dialect())
 	w.write("SELECT ")
@@ -291,7 +290,7 @@ func (q *Query[M]) build(one bool) (string, []any, error) {
 }
 
 // countSQL compiles the COUNT(*) for the same predicates (no ordering/paging).
-func (q *Query[M]) countSQL() (string, []any, error) {
+func (q *query[M]) countSQL() (string, []any, error) {
 	desc := q.t.desc
 	w := newSQLW(q.t.db.Dialect())
 	w.write("SELECT COUNT(*) FROM ")

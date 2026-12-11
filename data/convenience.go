@@ -10,7 +10,7 @@ import (
 
 // pkCol returns the primary-key column token for M. descFor has already run
 // (Table was constructed), so pk is known to exist for a well-formed model.
-func (t *Table[M]) pkCol() (Col, error) {
+func (t *table[M]) pkCol() (Col, error) {
 	if t.desc.pk == nil {
 		return Col{}, fmt.Errorf("data: %s has no primary key column", t.desc.table)
 	}
@@ -19,7 +19,7 @@ func (t *Table[M]) pkCol() (Col, error) {
 
 // Find loads the row whose primary key equals id. A missing row returns a
 // core.NotFound error (errors.As-able), so a loader can hand it to c.Error.
-func (t *Table[M]) Find(ctx context.Context, id any) (M, error) {
+func (t *table[M]) Find(ctx context.Context, id any) (M, error) {
 	pk, err := t.pkCol()
 	if err != nil {
 		var zero M
@@ -30,14 +30,14 @@ func (t *Table[M]) Find(ctx context.Context, id any) (M, error) {
 
 // FindOrFail is Find with an explicit "404 on miss" name, mirroring Rails. It is
 // equivalent to Find; both return core.NotFound when no row matches.
-func (t *Table[M]) FindOrFail(ctx context.Context, id any) (M, error) {
+func (t *table[M]) FindOrFail(ctx context.Context, id any) (M, error) {
 	return t.Find(ctx, id)
 }
 
 // FindBy loads the single row whose col equals v. A missing row returns
 // core.NotFound; more than one match also returns an error rather than silently
 // picking one.
-func (t *Table[M]) FindBy(ctx context.Context, col Col, v any) (M, error) {
+func (t *table[M]) FindBy(ctx context.Context, col Col, v any) (M, error) {
 	rows, err := t.Where(col.Eq(v)).Limit(2).All(ctx)
 	if err != nil {
 		var zero M
@@ -56,7 +56,7 @@ func (t *Table[M]) FindBy(ctx context.Context, col Col, v any) (M, error) {
 }
 
 // First returns the row with the lowest primary key.
-func (t *Table[M]) First(ctx context.Context) (M, error) {
+func (t *table[M]) First(ctx context.Context) (M, error) {
 	pk, err := t.pkCol()
 	if err != nil {
 		var zero M
@@ -66,7 +66,7 @@ func (t *Table[M]) First(ctx context.Context) (M, error) {
 }
 
 // Last returns the row with the highest primary key.
-func (t *Table[M]) Last(ctx context.Context) (M, error) {
+func (t *table[M]) Last(ctx context.Context) (M, error) {
 	pk, err := t.pkCol()
 	if err != nil {
 		var zero M
@@ -76,7 +76,7 @@ func (t *Table[M]) Last(ctx context.Context) (M, error) {
 }
 
 // Exists reports whether any row matches every predicate.
-func (t *Table[M]) Exists(ctx context.Context, preds ...Predicate) (bool, error) {
+func (t *table[M]) Exists(ctx context.Context, preds ...Predicate) (bool, error) {
 	n, err := t.Where(preds...).Limit(1).Count(ctx)
 	if err != nil {
 		return false, err
@@ -86,7 +86,7 @@ func (t *Table[M]) Exists(ctx context.Context, preds ...Predicate) (bool, error)
 
 // Save inserts m when its primary key is zero, otherwise updates it. Update
 // keeps the whole-row + optimistic-version semantics of 0016.
-func (t *Table[M]) Save(ctx context.Context, m *M) error {
+func (t *table[M]) Save(ctx context.Context, m *M) error {
 	if t.desc.pk == nil {
 		return fmt.Errorf("data: save: %s has no primary key column", t.desc.table)
 	}
@@ -99,7 +99,7 @@ func (t *Table[M]) Save(ctx context.Context, m *M) error {
 
 // DeleteBy removes the row whose primary key equals id. A missing row returns
 // core.NotFound.
-func (t *Table[M]) DeleteBy(ctx context.Context, id any) error {
+func (t *table[M]) DeleteBy(ctx context.Context, id any) error {
 	if _, err := t.pkCol(); err != nil {
 		return err
 	}

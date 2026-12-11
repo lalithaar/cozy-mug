@@ -62,6 +62,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  cozy console                              database + routes REPL")
 	fmt.Fprintln(os.Stderr, "  cozy dev [--dir DIR] [--port PORT]    build/restart/refresh dev loop")
 	fmt.Fprintln(os.Stderr, "  cozy generate <model|scaffold> <Name> <col:type ...>  generate model/migration stubs")
+	fmt.Fprintln(os.Stderr, "  cozy generate db [DIR]                     write gen/appdb/db_gen.go (the db.Notes handle)")
 	fmt.Fprintln(os.Stderr, "  cozy routes [DIR] [--gen] [--out FILE] scan routes/ and print the table, or generate registration glue")
 	fmt.Fprintln(os.Stderr, "  cozy version                           print the version")
 }

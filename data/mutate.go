@@ -14,7 +14,7 @@ import (
 // primary key (LastInsertId on SQLite, RETURNING on Postgres) and the
 // maintained columns (created_at, updated_at, version) onto the struct so the
 // object reflects the database.
-func (t *Table[M]) Create(ctx context.Context, m *M) error {
+func (t *table[M]) Create(ctx context.Context, m *M) error {
 	v := reflect.ValueOf(m).Elem()
 	d := t.desc
 
@@ -85,7 +85,7 @@ func (t *Table[M]) Create(ctx context.Context, m *M) error {
 // UPDATE carries WHERE pk = ? AND version = <stored>, so a concurrent write
 // that already bumped the version makes RowsAffected 0 and Update returns
 // core.Conflict — the handler re-renders "edited elsewhere, reload" (0016 F1).
-func (t *Table[M]) Update(ctx context.Context, m *M) error {
+func (t *table[M]) Update(ctx context.Context, m *M) error {
 	v := reflect.ValueOf(m).Elem()
 	d := t.desc
 
@@ -162,7 +162,7 @@ func (t *Table[M]) Update(ctx context.Context, m *M) error {
 }
 
 // Delete removes the row by primary key. A missing row is core.NotFound.
-func (t *Table[M]) Delete(ctx context.Context, m *M) error {
+func (t *table[M]) Delete(ctx context.Context, m *M) error {
 	v := reflect.ValueOf(m).Elem()
 	d := t.desc
 
@@ -197,7 +197,7 @@ func (t *Table[M]) Delete(ctx context.Context, m *M) error {
 }
 
 // exists reports whether a row with the given pk value exists.
-func (t *Table[M]) exists(ctx context.Context, pk any) (bool, error) {
+func (t *table[M]) exists(ctx context.Context, pk any) (bool, error) {
 	w := newSQLW(t.db.Dialect())
 	w.write("SELECT 1 FROM ")
 	w.write(t.desc.table)
@@ -215,27 +215,6 @@ func (t *Table[M]) exists(ctx context.Context, pk any) (bool, error) {
 		return false, fmt.Errorf("data: exists: %w", err)
 	}
 	return true, nil
-}
-
-// DDL returns the CREATE TABLE statement and its index statements derived from
-// the model, for the connected dialect. It does NOT execute them: schema creation
-// is an explicit migration step (cozy migrate), never a boot-time side effect
-// (0016). Exposed for migration generation and for test setup only.
-func (t *Table[M]) DDL() (string, []string, error) {
-	return t.desc.DDL(t.db.Dialect())
-}
-
-// SchemaSQL returns the model-derived schema as runnable statements (CREATE TABLE
-// plus indexes), one per element, for the connected dialect.
-func (t *Table[M]) SchemaSQL() ([]string, error) {
-	create, indexes, err := t.DDL()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]string, 0, 1+len(indexes))
-	out = append(out, create)
-	out = append(out, indexes...)
-	return out, nil
 }
 
 // SchemaSQLFor is the non-generic entry point: it returns the model-derived

@@ -146,7 +146,8 @@ is rewritten.
 
 - Where do view and form types live, so the inlined body can name them from
   `gen/`? Design doc 13.1.
-- Per-model accessors (`db.Notes.All()`) on top of `db.Table[Note]()`: build them
-  or not? The generated `db` makes the type a generator choice, so this changes no
-  authored file.
+- ~~Per-model accessors (`db.Notes.All()`) on top of `db.Table[Note]()`: build them
+  or not?~~ Carried to its own slice: `docs/specs/20261211-prd-db-accessor.md` +
+  design doc. Review on 2026-12-11 decided the accessor replaces
+  `db.Table[Note]()`.
 - `FindOrFail` returns `(Note, error)`. Keep it, or add a panic-on-miss form?

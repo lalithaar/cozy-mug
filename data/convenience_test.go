@@ -27,7 +27,7 @@ var wc = struct {
 func widgetDB(t *testing.T) *data.DB {
 	t.Helper()
 	db := testDB(t)
-	stmts, err := db.Table[Widget]().SchemaSQL()
+	stmts, err := data.SchemaSQLFor(db, &Widget{})
 	if err != nil {
 		t.Fatalf("schema: %v", err)
 	}
@@ -45,40 +45,40 @@ func TestFindHelpers(t *testing.T) {
 
 	a := &Widget{Name: "a"}
 	b := &Widget{Name: "b"}
-	if err := db.Table[Widget]().Create(ctx, a); err != nil {
+	if err := data.Scoped[Widget](db.With(ctx)).Create(a); err != nil {
 		t.Fatalf("create a: %v", err)
 	}
-	if err := db.Table[Widget]().Create(ctx, b); err != nil {
+	if err := data.Scoped[Widget](db.With(ctx)).Create(b); err != nil {
 		t.Fatalf("create b: %v", err)
 	}
 
-	got, err := db.Table[Widget]().Find(ctx, b.ID)
+	got, err := data.Scoped[Widget](db.With(ctx)).Find(b.ID)
 	if err != nil || got.Name != "b" {
 		t.Fatalf("Find = %+v, %v", got, err)
 	}
-	if _, err := db.Table[Widget]().FindOrFail(ctx, 999); !errors.As(err, new(*core.HTTPError)) {
+	if _, err := data.Scoped[Widget](db.With(ctx)).FindOrFail(999); !errors.As(err, new(*core.HTTPError)) {
 		t.Fatalf("FindOrFail missing = %v, want HTTPError", err)
 	}
 
-	first, err := db.Table[Widget]().First(ctx)
+	first, err := data.Scoped[Widget](db.With(ctx)).First()
 	if err != nil || first.Name != "a" {
 		t.Fatalf("First = %+v, %v", first, err)
 	}
-	last, err := db.Table[Widget]().Last(ctx)
+	last, err := data.Scoped[Widget](db.With(ctx)).Last()
 	if err != nil || last.Name != "b" {
 		t.Fatalf("Last = %+v, %v", last, err)
 	}
 
-	byName, err := db.Table[Widget]().FindBy(ctx, wc.Name, "a")
+	byName, err := data.Scoped[Widget](db.With(ctx)).FindBy(wc.Name, "a")
 	if err != nil || byName.ID != a.ID {
 		t.Fatalf("FindBy = %+v, %v", byName, err)
 	}
 
-	ok, err := db.Table[Widget]().Exists(ctx, wc.Name.Eq("b"))
+	ok, err := data.Scoped[Widget](db.With(ctx)).Exists(wc.Name.Eq("b"))
 	if err != nil || !ok {
 		t.Fatalf("Exists = %v, %v", ok, err)
 	}
-	ok, err = db.Table[Widget]().Exists(ctx, wc.Name.Eq("zzz"))
+	ok, err = data.Scoped[Widget](db.With(ctx)).Exists(wc.Name.Eq("zzz"))
 	if err != nil || ok {
 		t.Fatalf("Exists missing = %v, %v", ok, err)
 	}
@@ -87,10 +87,10 @@ func TestFindHelpers(t *testing.T) {
 func TestSaveAndDeleteBy(t *testing.T) {
 	ctx := context.Background()
 	db := widgetDB(t)
-	tbl := db.Table[Widget]()
+	tbl := data.Scoped[Widget](db.With(ctx))
 
 	w := &Widget{Name: "new"}
-	if err := tbl.Save(ctx, w); err != nil {
+	if err := tbl.Save(w); err != nil {
 		t.Fatalf("save insert: %v", err)
 	}
 	if w.ID == 0 || w.Version != 1 {
@@ -98,21 +98,21 @@ func TestSaveAndDeleteBy(t *testing.T) {
 	}
 
 	w.Name = "renamed"
-	if err := tbl.Save(ctx, w); err != nil {
+	if err := tbl.Save(w); err != nil {
 		t.Fatalf("save update: %v", err)
 	}
-	got, err := tbl.Find(ctx, w.ID)
+	got, err := tbl.Find(w.ID)
 	if err != nil || got.Name != "renamed" || got.Version != 2 {
 		t.Fatalf("after save: %+v, %v", got, err)
 	}
 
-	if err := tbl.DeleteBy(ctx, w.ID); err != nil {
+	if err := tbl.DeleteBy(w.ID); err != nil {
 		t.Fatalf("delete by: %v", err)
 	}
-	if _, err := tbl.Find(ctx, w.ID); err == nil {
+	if _, err := tbl.Find(w.ID); err == nil {
 		t.Fatal("row still present after DeleteBy")
 	}
-	if err := tbl.DeleteBy(ctx, w.ID); !errors.As(err, new(*core.HTTPError)) {
+	if err := tbl.DeleteBy(w.ID); !errors.As(err, new(*core.HTTPError)) {
 		t.Fatalf("DeleteBy missing = %v, want HTTPError", err)
 	}
 }

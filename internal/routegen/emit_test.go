@@ -12,14 +12,14 @@ func scanDir(t *testing.T) []Route {
 	root := t.TempDir()
 	write(t, root, "index.go", tagged("routes", `func Get() HomeView { return HomeView{} }`))
 	write(t, root, "notes/index.go", tagged("notes", `func Post(input NoteForm) NoteIndexView {
-	notes, err := db.Table[Note]().All()
+	notes, err := db.Notes.All()
 	if err != nil {
 		return NoteIndexView{Err: err}
 	}
 	return NoteIndexView{Notes: notes}
 }`))
 	write(t, root, "notes/id.go", tagged("notes", `func Get(id int64) NoteView {
-	n, err := db.Table[Note]().FindOrFail(id)
+	n, err := db.Notes.FindOrFail(id)
 	if err != nil {
 		return NoteView{Err: err}
 	}
@@ -74,10 +74,11 @@ func TestEmitWritesDirClosuresAndAggregate(t *testing.T) {
 	for _, want := range []string{
 		"package notes",
 		"func Register(r *router.Router, appDB *data.DB)",
-		"db := appDB.With(c.R.Context())",
+		"db := appdb.With(appDB, c.R.Context())",
+		`"example.com/app/gen/appdb"`,
 		"_ = db",
 		`id, err := strconv.ParseInt(c.Param("id"), 10, 64)`,
-		"db.Table[Note]().FindOrFail(id)",
+		"db.Notes.FindOrFail(id)",
 		"v := func() NoteView {",
 		`c.Render(http.StatusOK, "notes/show", &v)`,
 	} {
@@ -98,7 +99,7 @@ func TestEmitWritesDirClosuresAndAggregate(t *testing.T) {
 	if !strings.Contains(collSrc, "form.Bind[NoteForm](c)") {
 		t.Errorf("form input should bind in the closure:\n%s", collSrc)
 	}
-	if !strings.Contains(collSrc, "input := f.Value") {
+	if !strings.Contains(collSrc, "input := bound.Value") {
 		t.Errorf("form value should bind to the author's name:\n%s", collSrc)
 	}
 	if !strings.Contains(collSrc, "http.StatusUnprocessableEntity") {
@@ -259,6 +260,43 @@ func TestEmitRejectsSecondReturnNotError(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := Emit(routes, Options{Module: "m", RoutesDir: "routes"}); err == nil || !strings.Contains(err.Error(), "second return") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A response handler may return an error: the adapter sends it through c.Error
+// and returns the response otherwise.
+func TestEmitResponseWithError(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "notes/id.go", tagged("notes", `func Post(id int64) (core.Response, error) {
+	return core.Redirect(303, "/notes"), nil
+}`))
+	routes, err := Scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, copies, err := Emit(routes, Options{Module: "example.com/app", RoutesDir: "routes", HandlePath: "example.com/app/gen/appdb"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := copyAt(t, copies, "notes/zz_gen.go")
+	parseOK(t, "notes/zz_gen.go", []byte(src))
+	for _, want := range []string{"v, err := func() (core.Response, error)", "return c.Error(err)", "return v"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("missing %q:\n%s", want, src)
+		}
+	}
+}
+
+// `bound` is the generated form name, so an input param cannot take it.
+func TestEmitRejectsInputNamedBound(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "index.go", tagged("routes", `func Post(bound NoteForm) V { return V{} }`))
+	routes, err := Scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Emit(routes, Options{Module: "m", RoutesDir: "routes"}); err == nil || !strings.Contains(err.Error(), "reserved") {
 		t.Fatalf("err = %v", err)
 	}
 }

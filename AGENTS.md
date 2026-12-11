@@ -99,7 +99,8 @@ undecided; deferred items live in `docs/roadmap.md`.**
   `docs/decisions/0011`.
 - **Data access is model-first, derived from one declaration** — the model struct
   (embedding `data.Model`) is the single source of truth: schema, generated
-  column tokens for the fluent query builder (`db.Table[Post]().Where(P.AuthorID.Eq(uid))…`),
+  column tokens for the fluent query builder (`db.Posts.Where(P.AuthorID.Eq(uid))…`;
+  `db` is the generated per-request handle, one field per model),
   CRUD (whole-row + optimistic `.version` lock → `core.Conflict`), auto
   timestamps, and relations (`*T`/`[]*T` fields, loaded eagerly via explicit
   `With(...)` — never lazy N+1). Migrations are generated, reviewable,

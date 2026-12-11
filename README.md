@@ -10,7 +10,7 @@ an error page, a request log. **cozy-mug decides that 90% for you** — the
 batteries-included feel of Rails or Django, without their weight.
 
 ```go
-// /routes/notes/[id].go
+// /routes/notes/id.go
 package routes
 
 type NoteView struct {
@@ -37,10 +37,10 @@ type Post struct {
 ```
 
 ```go
-posts, err := db.Table[Post]().
+posts, err := db.Posts.
 	With(P.Author).                    // relations load in batches - no N+1
 	Where(P.AuthorID.Eq(uid)).
 	OrderBy(P.CreatedAt.Desc()).
 	Limit(10).
-	All(ctx)
+	All()                              // db is bound to the request context
 ```

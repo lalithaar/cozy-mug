@@ -36,19 +36,26 @@ type Post struct {
   the source of truth, so codegen sharpens `A`, it is not schema-first.
 
 ```go
-posts, err := db.Table[Post]().
+posts, err := db.Posts.
 	With(P.Author).                      // eager batch-load the relation
 	Where(P.AuthorID.Eq(uid)).
 	OrderBy(P.CreatedAt.Desc()).
 	Limit(10).
-	All(ctx)                             // []Post, relations already loaded
+	All()                                // []Post, relations already loaded
 ```
 
-  The entry point is a generic call — `db.Table[Post]()` rather than a sketched
-  `db.Posts()` — because Go has no external receivers: a per-model method on
-  `data.DB` is impossible. The generic one-loses-nothing: tokens keep every
-  column reachable and compile-checked. (`P` above is a declared token struct —
+  The entry point is the generated app handle: `appdb.With(appDB, ctx)` returns
+  a struct with one `*data.ScopedTable[M]` field per model, named from the
+  declared table (`db:"posts"` -> `db.Posts`). Tokens keep every column
+  reachable and compile-checked. (`P` above is a declared token struct —
   `data.C[Post]("author_id")` — emitted by codegen, hand-written for now.)
+
+  *Amended 2026-12-11* (supersedes the generic entry point recorded here): the
+  first shape was `db.Table[Post]()`, a generic call, because Go has no external
+  receivers. Codegen solves that instead of living with it: one model scan
+  writes the handle fields, so the type argument is gone. `db.Table[M]()` and
+  the exported `Table`/`Query` types are deleted. Reasoning and call sites:
+  `docs/specs/20261211-design-db-accessor.md`.
 
 - **Relations are declared fields, loaded eagerly, in batches, opt-in.**
   `*T` = belongs-to/has-one, `[]*T` = has-many (the reverse side). Following a

@@ -109,27 +109,34 @@ var notes = struct {
 	Body:  data.C[Note]("body"),
 }
 
-func (s *Store) allNotes(ctx context.Context) ([]Note, error) {
-	return s.db.Table[Note]().OrderBy(notes.ID.Asc()).All(ctx)
+// A file route already has `db` (the generated handle), so it just writes
+// db.Notes.OrderBy(notes.ID.Asc()).All(). A store that wires its own routes
+// binds the request context once:
+func (s *Store) notes(c *core.Context) *data.ScopedTable[Note] {
+	return data.Scoped[Note](s.db.With(c.R.Context()))
 }
 
-func (s *Store) noteByID(ctx context.Context, id int64) (Note, error) {
-	return s.db.Table[Note]().Where(notes.ID.Eq(id)).One(ctx)
+func (s *Store) allNotes(c *core.Context) ([]Note, error) {
+	return s.notes(c).OrderBy(notes.ID.Asc()).All()
 }
 
-func (s *Store) addNote(ctx context.Context, title, body string) (*Note, error) {
+func (s *Store) noteByID(c *core.Context, id int64) (Note, error) {
+	return s.notes(c).Where(notes.ID.Eq(id)).One()
+}
+
+func (s *Store) addNote(c *core.Context, title, body string) (*Note, error) {
 	n := &Note{Title: title, Body: body}
-	if err := s.db.Table[Note]().Create(ctx, n); err != nil {
+	if err := s.notes(c).Create(n); err != nil {
 		return nil, err
 	}
 	return n, nil // back-filled: id, timestamps, version
 }
 ```
 
-- Query pipe: `Table[M]().Where(…).OrderBy(…).Limit(n).Offset(n).Page(p, per)` —
-  every step returns a fresh `Query`; terminal calls are `Count`, `All`, `One`,
-  `Page`. Go has no external receivers, so `db.Posts()` is impossible — the
-  tokens keep the pipe checked instead. (`0016`)
+- Query pipe: `db.Notes.Where(…).OrderBy(…).Limit(n).Offset(n).Page(p, per)` —
+  every step returns a fresh scoped query; terminal calls are `Count`, `All`,
+  `One`, `Page`. `db` is the generated handle (`appdb.With(appDB, ctx)`), one
+  field per model name; the tokens keep the pipe checked. (`0016`, `20261211`)
 - `One` returns `core.NotFound` on no rows; a loader hands it to `c.Error` (`0007`).
 - Operators are bounded: `Eq Ne Gt Gte Lt Lte Like In NotIn Nil NotNil`. A
   predicate or sort on an unknown column is a loud error, never silent `NULL`.
@@ -142,8 +149,8 @@ func (s *Store) addNote(ctx context.Context, title, body string) (*Note, error) 
 - Relations are declared as `*Child` (belongs-to) / `[]*Child` (has-many) fields
   tagged `db:"ref:<fk-column>"`. They load **only when asked**, one extra query
   per relation: `.With(notes.Author)` — no lazy N+1. (`0016`)
-- Schema at boot: none. `Table[M]().SchemaSQL()` exposes the model-derived DDL
-  for generators/tools/tests, but app tables arrive only through `cozy migrate`
+- Schema at boot: none. `data.SchemaSQLFor(db, &Note{})` exposes the model-
+  derived DDL for generators/tools/tests, but app tables arrive only through `cozy migrate`
   (reviewable, per-dialect files under `migrations/<dialect>`). DB seeding
   (`store.Seed`) is allowed; DDL at boot is not. (`0016`)
 - The raw escape hatch stays: `data.All`/`One`/`Exec`/`Tx` for a query a model
@@ -297,7 +304,7 @@ func (s *Store) Register(r *router.Router) {
 }
 
 func (s *Store) showUser(c *core.Context) core.Response {
-	u, err := s.db.Table[User]().Where(users.ID.Eq(c.Param("id"))).One(c.R.Context())
+	u, err := data.Scoped[User](s.db.With(c.R.Context())).Where(users.ID.Eq(c.Param("id"))).One()
 	if err != nil {
 		return c.Error(err) // One maps no-rows to core.NotFound (0007)
 	}
@@ -336,7 +343,7 @@ func (s *Store) create(c *core.Context) core.Response {
         ...
     }
     f.Value.Photo = key
-    if err := s.db.Table[Post]().Create(c.R.Context(), &f.Value); err != nil {
+    if err := data.Scoped[Post](s.db.With(c.R.Context())).Create(&f.Value); err != nil {
         ...
     }
     return core.Redirect(http.StatusSeeOther, "/")
