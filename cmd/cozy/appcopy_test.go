@@ -71,6 +71,42 @@ func TestStripCozygenTag(t *testing.T) {
 	}
 }
 
+// A copied file is output, so the generation step must not run again from inside
+// gen/app and nest a second copy under gen/app/gen.
+func TestStripGenerateDirective(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "directive above embed",
+			in:   "package main\n\n//go:generate go run ./cmd/cozy routes --gen routes\n\n//go:embed views\nvar assets embed.FS\n",
+			want: "package main\n\n\n//go:embed views\nvar assets embed.FS\n",
+		},
+		{
+			name: "indented directive",
+			in:   "package main\n\n\t//go:generate go vet ./...\nvar x = 1\n",
+			want: "package main\n\nvar x = 1\n",
+		},
+		{
+			name: "prose mention stays",
+			in:   "package main\n\n// The //go:generate line lives in routes.go.\nvar x = 1\n",
+			want: "package main\n\n// The //go:generate line lives in routes.go.\nvar x = 1\n",
+		},
+		{
+			name: "no directive",
+			in:   "package main\n\nvar x = 1\n",
+			want: "package main\n\nvar x = 1\n",
+		},
+	}
+	for _, tc := range cases {
+		if got := string(stripGenerateDirective([]byte(tc.in))); got != tc.want {
+			t.Errorf("%s: stripGenerateDirective:\n got %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // The rewrite changes import strings only: a comment or a string literal that
 // names the source path stays byte for byte.
 func TestRewriteImportPathsEditsImportsOnly(t *testing.T) {

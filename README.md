@@ -44,3 +44,25 @@ posts, err := db.Posts.
 	Limit(10).
 	All()                              // db is bound to the request context
 ```
+
+## Build from source
+
+Generated glue (`gen/`) is not committed, so a fresh clone generates it first:
+
+```sh
+cd examples/notes_app
+go generate ./...
+go run .
+```
+
+Or, from the repo root: `go generate ./examples/notes_app/...`, then
+`go build ./...`. The line that does the work is in the app's `main.go`:
+
+```go
+//go:generate go run github.com/lalithaar/cozy-mug/cmd/cozy routes --gen routes
+```
+
+Run it after you change a route file or a model. The generator copies the app
+into `gen/app`, writes the `db` handle into `gen/appdb`, and records a digest of
+the source files. `cozy dev` refuses to build when that digest no longer matches,
+so stale glue fails loudly instead of serving old handlers.

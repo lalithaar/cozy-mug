@@ -17,6 +17,8 @@ import (
 	"github.com/lalithaar/cozy-mug/examples/notes_app/models"
 )
 
+//go:generate go run github.com/lalithaar/cozy-mug/cmd/cozy routes --gen routes
+
 //go:embed views
 var assets embed.FS
 

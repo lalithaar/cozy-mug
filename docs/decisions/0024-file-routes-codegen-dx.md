@@ -68,6 +68,15 @@ Closes the gap between the current explicit-wiring API and the Rails-like, conve
   compiled or importable. Generated registration glue therefore lives in a
   `gen/` package (gitignored), and `_dev/` stays reserved for future non-Go
   scratch assets. This is the one deviation from the DX sketch above.
+- **Generation has a one-command entry point** (2026-12-11): `gen/` is
+  gitignored, so a fresh clone builds nothing. The app's `main.go` carries
+  `//go:generate go run github.com/lalithaar/cozy-mug/cmd/cozy routes --gen routes`,
+  so `go generate ./...` writes the glue before the first `go build`. `go
+  generate` is the Go tool's own mechanism: no make, no extra script, no dep.
+  CI runs it before vet/test/build (a checkout without it fails). The copy drops
+  `//go:generate` lines, because a directive inside `gen/app` would run again
+  from the copy and nest `gen/app/gen`. Supersedes the sketch's `cozy dev`
+  regenerates on change: `cozy dev` still only rebuilds and refuses a stale copy.
 - **Request scope primitive** (2026-12-03): `data.Scope` = `db.With(ctx)`, created
   per request from `c.R.Context()`; `ScopedTable[M]`/`ScopedQuery[M]` mirror the
   ctx-taking API with the ctx bound (`FindOrFail(id)`, `All()`, `Create(&v)`,

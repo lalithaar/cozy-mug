@@ -78,6 +78,7 @@ the generated `db.Notes` handle: model in `models/`, no hand-wired store.
 - [ ] Integration test: generated example app boots, serves routes, renders views, creates/finds records, flash across redirect.
 - [x] `examples/notes_app` tests cover index/show/404/CSRF-reject/create+delete over the real middleware stack; smoke-booted via `app.Run` (200 + seeded row). (2026-12-03)
 - [ ] `go test ./...` (+ race/vet as used by CI) green; `cozy dev` rebuild/regenerate loop covered.
+- [x] A fresh clone builds with one command: `//go:generate` in the app's `main.go` runs `cozy routes --gen routes`, so `go generate ./...` writes `gen/` before the first build; CI runs it before vet/test/build; README documents it. The copy drops `//go:generate` lines, so a second run cannot nest `gen/app/gen`. (2026-12-11)
 
 ## Open details (resolve during implementation; see ADR 0024)
 - [ ] Handler signature/return adaptation rules (error returns, ctx access, JSON responses).

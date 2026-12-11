@@ -125,6 +125,7 @@ func writeAppCopy(c appCopy) ([]string, error) {
 				return err
 			}
 			src = stripCozygenTag(src)
+			src = stripGenerateDirective(src)
 		}
 		out := filepath.Join(dest, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
@@ -359,6 +360,25 @@ func rewriteImportPaths(filename string, src []byte, c appCopy) ([]byte, error) 
 // stripCozygenTag drops a `cozygen` build constraint from a copied file. The
 // copy is the compiled version of the app, so nothing in it may be excluded from
 // the build. Route files never reach here: their directory adapter replaces them.
+// stripGenerateDirective drops //go:generate lines from a copied file. The copy
+// is compiled output, not generator input: a directive left in it would run
+// again from inside gen/app and generate a second, nested copy under gen/app/gen.
+func stripGenerateDirective(src []byte) []byte {
+	text := string(src)
+	if !strings.Contains(text, "//go:generate") {
+		return src
+	}
+	lines := strings.Split(text, "\n")
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "//go:generate") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return []byte(strings.Join(kept, "\n"))
+}
+
 func stripCozygenTag(src []byte) []byte {
 	text := string(src)
 	header := text
